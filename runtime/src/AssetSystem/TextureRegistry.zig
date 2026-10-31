@@ -483,14 +483,16 @@ fn resizeTexturePool(self: *TextureRegistry, ctx: base.Ctx.Query(&.{ .device, .d
     self.texture_pool.deinit(.from(ctx));
     self.texture_pool = try .init(.from(ctx), new_cap);
     errdefer self.texture_pool.deinitNow(.from(ctx));
+    self.texture_pool_capacity = new_cap;
 
     const slice = self.sampled_textures.slice();
     const images = self.textures.items(.image);
-    for (0.., slice.items(.in_texture_pool), slice.items(.sampler)) |id, in_texture_pool, sampler| {
+    const texture_ids = slice.items(.texture);
+    for (0.., texture_ids, slice.items(.in_texture_pool), slice.items(.sampler)) |id, texture_id, in_texture_pool, sampler| {
         if (!in_texture_pool) {
             self.texture_pool.update(.from(ctx), @intCast(id), self.default_images[@intFromEnum(slice.items(.default_image)[id])].view.handle, .shader_read_only_optimal, self.default_sampler.handle);
         } else {
-            self.texture_pool.update(.from(ctx), @intCast(id), images[id].view.handle, .shader_read_only_optimal, sampler.handle);
+            self.texture_pool.update(.from(ctx), @intCast(id), images[texture_id].view.handle, .shader_read_only_optimal, sampler.handle);
         }
     }
 }

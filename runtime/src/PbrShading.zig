@@ -169,8 +169,12 @@ pub const pbr_pc_size = base.push_constant.size(PBRPC, base.layout.scalar);
 pub const ShadingData = extern struct {
     cam_pos: [3]f32,
     view_proj_matrix: [16]f32,
-    lights_address: u64,
-    light_count: u32,
+    point_lights_address: u64,
+    point_light_count: u32,
+    spot_lights_address: u64,
+    spot_light_count: u32,
+    directional_lights_address: u64,
+    directional_light_count: u32,
 };
 
 pub fn init(ctx: base.Ctx.Query(&.{ .device, .render_extent }), vis_set_layout: base.vk.DescriptorSetLayout, texture_pool_set_layout: base.vk.DescriptorSetLayout) !Self {
@@ -219,10 +223,17 @@ pub const ShadeParams = struct {
     renderables_ref: base.RenderGraph.BufferRef,
     instances_ref: base.RenderGraph.BufferRef,
     arena_ref: base.RenderGraph.BufferRef,
+    point_lights_ref: base.RenderGraph.BufferRef,
+    spot_lights_ref: base.RenderGraph.BufferRef,
+    directional_lights_ref: base.RenderGraph.BufferRef,
     cam_pos: [3]f32,
     view_proj: base.zmath.Mat,
-    lights_address: u64,
-    light_count: u32,
+    point_lights_address: u64,
+    point_light_count: u32,
+    spot_lights_address: u64,
+    spot_light_count: u32,
+    directional_lights_address: u64,
+    directional_light_count: u32,
     pc_buf: *[pbr_pc_size]u8,
 };
 
@@ -241,8 +252,12 @@ pub fn shade(
     var sd = ShadingData{
         .cam_pos = p.cam_pos,
         .view_proj_matrix = undefined,
-        .lights_address = p.lights_address,
-        .light_count = p.light_count,
+        .point_lights_address = p.point_lights_address,
+        .point_light_count = p.point_light_count,
+        .spot_lights_address = p.spot_lights_address,
+        .spot_light_count = p.spot_light_count,
+        .directional_lights_address = p.directional_lights_address,
+        .directional_light_count = p.directional_light_count,
     };
     @memcpy(std.mem.asBytes(&sd.view_proj_matrix), std.mem.asBytes(&p.view_proj));
 
@@ -299,6 +314,18 @@ pub fn shade(
     });
     // Skinned geometry cache, written by the skinned raster earlier this frame.
     try pass.readBuffer(p.arena_ref, .{
+        .stage = .{ .compute_shader_bit = true },
+        .access = .{ .shader_storage_read_bit = true },
+    });
+    try pass.readBuffer(p.point_lights_ref, .{
+        .stage = .{ .compute_shader_bit = true },
+        .access = .{ .shader_storage_read_bit = true },
+    });
+    try pass.readBuffer(p.spot_lights_ref, .{
+        .stage = .{ .compute_shader_bit = true },
+        .access = .{ .shader_storage_read_bit = true },
+    });
+    try pass.readBuffer(p.directional_lights_ref, .{
         .stage = .{ .compute_shader_bit = true },
         .access = .{ .shader_storage_read_bit = true },
     });

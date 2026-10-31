@@ -362,9 +362,211 @@ const DrawableMeshes = struct {
         self.skinned_drawlist.deinit(alloc);
         self.sparse.deinit(alloc);
 
-        self.static_drawlist = .empty;
-        self.skinned_drawlist = .empty;
-        self.sparse = .empty;
+        self.* = .{};
+    }
+};
+
+const Lights = struct {
+    pub const Id = struct {
+        sparse: u32,
+    };
+
+    const Kind = enum { point, spot, directional };
+
+    pub const Attenuation = struct {
+        constant: f32,
+        linear: f32,
+        quadratic: f32,
+    };
+
+    pub const CommonData = struct {
+        color: [3]f32,
+        intensity: f32,
+        attenuation: Attenuation,
+    };
+
+    pub const PointLight = struct {
+        common: CommonData,
+        position: [3]f32,
+        radius: f32,
+    };
+
+    pub const SpotLight = struct {
+        common: CommonData,
+        position: [3]f32,
+        range: f32,
+        inner_angle: f32,
+        outer_angle: f32,
+        forward: [3]f32,
+    };
+
+    pub const DirectionalLight = struct {
+        common: CommonData,
+        forward: [3]f32,
+    };
+
+    point_lights: std.MultiArrayList(struct {
+        light: PointLight,
+        sparse_id: u32,
+    }) = .empty,
+
+    spot_lights: std.MultiArrayList(struct {
+        light: SpotLight,
+        sparse_id: u32,
+    }) = .empty,
+
+    directional_lights: std.MultiArrayList(struct {
+        light: DirectionalLight,
+        sparse_id: u32,
+    }) = .empty,
+
+    sparse: std.ArrayList(struct {
+        dense: u32,
+        kind: Kind,
+    }) = .empty,
+
+    point_dirty: bool = false,
+    spot_dirty: bool = false,
+    directional_dirty: bool = false,
+
+    const invalid_dense = std.math.maxInt(u32);
+
+    fn markDirty(self: *Lights, kind: Kind) void {
+        switch (kind) {
+            .point => self.point_dirty = true,
+            .spot => self.spot_dirty = true,
+            .directional => self.directional_dirty = true,
+        }
+    }
+
+    fn findInvalidSparse(self: *const Lights) ?u32 {
+        for (self.sparse.items, 0..) |entry, i| {
+            if (entry.dense == invalid_dense) return @intCast(i);
+        }
+        return null;
+    }
+
+    fn sparseId(self: *Lights, alloc: Allocator, reusable: ?u32, dense: u32, kind: Kind) !Id {
+        const id = reusable orelse @as(u32, @intCast(self.sparse.items.len));
+        if (reusable) |slot| {
+            self.sparse.items[slot] = .{ .dense = dense, .kind = kind };
+        } else {
+            try self.sparse.append(alloc, .{ .dense = dense, .kind = kind });
+        }
+        self.markDirty(kind);
+        return .{ .sparse = id };
+    }
+
+    pub fn addPointLight(self: *Lights, alloc: Allocator, common: CommonData, radius: f32) !Id {
+        const reusable = self.findInvalidSparse();
+        try self.point_lights.ensureUnusedCapacity(alloc, 1);
+        if (reusable == null) try self.sparse.ensureUnusedCapacity(alloc, 1);
+        const dense: u32 = @intCast(self.point_lights.len);
+        self.point_lights.appendAssumeCapacity(.{
+            .light = .{ .common = common, .position = .{ 0, 0, 0 }, .radius = radius },
+            .sparse_id = reusable orelse @intCast(self.sparse.items.len),
+        });
+        return self.sparseId(alloc, reusable, dense, .point);
+    }
+
+    pub fn addSpotLight(self: *Lights, alloc: Allocator, common: CommonData, forward: [3]f32, range: f32, inner_angle: f32, outer_angle: f32) !Id {
+        const reusable = self.findInvalidSparse();
+        try self.spot_lights.ensureUnusedCapacity(alloc, 1);
+        if (reusable == null) try self.sparse.ensureUnusedCapacity(alloc, 1);
+        const dense: u32 = @intCast(self.spot_lights.len);
+        self.spot_lights.appendAssumeCapacity(.{
+            .light = .{ .common = common, .position = .{ 0, 0, 0 }, .range = range, .inner_angle = inner_angle, .outer_angle = outer_angle, .forward = forward },
+            .sparse_id = reusable orelse @intCast(self.sparse.items.len),
+        });
+        return self.sparseId(alloc, reusable, dense, .spot);
+    }
+
+    pub fn addDirectionalLight(self: *Lights, alloc: Allocator, common: CommonData, forward: [3]f32) !Id {
+        const reusable = self.findInvalidSparse();
+        try self.directional_lights.ensureUnusedCapacity(alloc, 1);
+        if (reusable == null) try self.sparse.ensureUnusedCapacity(alloc, 1);
+        const dense: u32 = @intCast(self.directional_lights.len);
+        self.directional_lights.appendAssumeCapacity(.{
+            .light = .{ .common = common, .forward = forward },
+            .sparse_id = reusable orelse @intCast(self.sparse.items.len),
+        });
+        return self.sparseId(alloc, reusable, dense, .directional);
+    }
+
+    /// safe to call for an `id` of any Kind
+    pub fn updateForward(self: *Lights, id: Id, forward: [3]f32) void {
+        if (id.sparse >= self.sparse.items.len) return;
+        const entry = self.sparse.items[id.sparse];
+        if (entry.dense == invalid_dense) return;
+        switch (entry.kind) {
+            .point => {},
+            .spot => self.spot_lights.items(.light)[entry.dense].forward = forward,
+            .directional => self.directional_lights.items(.light)[entry.dense].forward = forward,
+        }
+        self.markDirty(entry.kind);
+    }
+
+    /// Update the world-space position and orientation from the scene node's
+    /// row-vector transform. Spot and directional lights point along local -Y.
+    pub fn updateTransform(self: *Lights, id: Id, world_transform: Mat) void {
+        if (id.sparse >= self.sparse.items.len) return;
+        const entry = self.sparse.items[id.sparse];
+        if (entry.dense == invalid_dense) return;
+        const matrix: [4][4]f32 = @bitCast(world_transform);
+        const position = matrix[3][0..3].*;
+        var forward: [3]f32 = .{ -matrix[1][0], -matrix[1][1], -matrix[1][2] };
+        const forward_length = @sqrt(forward[0] * forward[0] + forward[1] * forward[1] + forward[2] * forward[2]);
+        if (forward_length > 0) {
+            for (&forward) |*component| component.* /= forward_length;
+        }
+        switch (entry.kind) {
+            .point => self.point_lights.items(.light)[entry.dense].position = position,
+            .spot => {
+                self.spot_lights.items(.light)[entry.dense].position = position;
+                self.spot_lights.items(.light)[entry.dense].forward = forward;
+            },
+            .directional => {
+                self.directional_lights.items(.light)[entry.dense].forward = forward;
+            },
+        }
+        self.markDirty(entry.kind);
+    }
+
+    pub fn remove(self: *Lights, id: Id) void {
+        if (id.sparse >= self.sparse.items.len) return;
+        const entry = self.sparse.items[id.sparse];
+        if (entry.dense == invalid_dense) return;
+
+        switch (entry.kind) {
+            .point => {
+                const last: u32 = @intCast(self.point_lights.len - 1);
+                const moved_sparse_id = self.point_lights.items(.sparse_id)[last];
+                _ = self.point_lights.swapRemove(entry.dense);
+                if (entry.dense != last) self.sparse.items[moved_sparse_id].dense = entry.dense;
+            },
+            .spot => {
+                const last: u32 = @intCast(self.spot_lights.len - 1);
+                const moved_sparse_id = self.spot_lights.items(.sparse_id)[last];
+                _ = self.spot_lights.swapRemove(entry.dense);
+                if (entry.dense != last) self.sparse.items[moved_sparse_id].dense = entry.dense;
+            },
+            .directional => {
+                const last: u32 = @intCast(self.directional_lights.len - 1);
+                const moved_sparse_id = self.directional_lights.items(.sparse_id)[last];
+                _ = self.directional_lights.swapRemove(entry.dense);
+                if (entry.dense != last) self.sparse.items[moved_sparse_id].dense = entry.dense;
+            },
+        }
+        self.sparse.items[id.sparse].dense = invalid_dense;
+        self.markDirty(entry.kind);
+    }
+
+    pub fn deinit(self: *Lights, alloc: Allocator) void {
+        self.point_lights.deinit(alloc);
+        self.spot_lights.deinit(alloc);
+        self.directional_lights.deinit(alloc);
+        self.sparse.deinit(alloc);
+        self.* = .{};
     }
 };
 
@@ -381,6 +583,18 @@ pub const GPUBuffers = struct {
     staging_skinned_drawlist_ix: u32 = 0,
     staging_skinned_drawlist_ticket: base.Transport.GroupTicket = .none,
 
+    point_lights: [2]base.Buffer = .{ .empty, .empty },
+    staging_point_lights_ix: u32 = 0,
+    staging_point_lights_ticket: base.Transport.GroupTicket = .none,
+
+    spot_lights: [2]base.Buffer = .{ .empty, .empty },
+    staging_spot_lights_ix: u32 = 0,
+    staging_spot_lights_ticket: base.Transport.GroupTicket = .none,
+
+    directional_lights: [2]base.Buffer = .{ .empty, .empty },
+    staging_directional_lights_ix: u32 = 0,
+    staging_directional_lights_ticket: base.Transport.GroupTicket = .none,
+
     pub fn tick(self: *GPUBuffers, ctx: base.Ctx.Query(&.{ .transport })) !void {
         if (try ctx.view.transport.isGroupReady(self.staging_joints_ticket)) {
             self.staging_joints_ix = (self.staging_joints_ix + 1) % 2;
@@ -396,6 +610,21 @@ pub const GPUBuffers = struct {
             self.staging_skinned_drawlist_ix = (self.staging_skinned_drawlist_ix + 1) % 2;
             self.staging_skinned_drawlist_ticket = .none;
         }
+
+        if (try ctx.view.transport.isGroupReady(self.staging_point_lights_ticket)) {
+            self.staging_point_lights_ix = (self.staging_point_lights_ix + 1) % 2;
+            self.staging_point_lights_ticket = .none;
+        }
+
+        if (try ctx.view.transport.isGroupReady(self.staging_spot_lights_ticket)) {
+            self.staging_spot_lights_ix = (self.staging_spot_lights_ix + 1) % 2;
+            self.staging_spot_lights_ticket = .none;
+        }
+
+        if (try ctx.view.transport.isGroupReady(self.staging_directional_lights_ticket)) {
+            self.staging_directional_lights_ix = (self.staging_directional_lights_ix + 1) % 2;
+            self.staging_directional_lights_ticket = .none;
+        }
     }
 
     pub fn jointMatrices(self: *GPUBuffers) base.Buffer {
@@ -410,6 +639,18 @@ pub const GPUBuffers = struct {
         return self.skinned_drawlist[(self.staging_skinned_drawlist_ix + 1) % 2];
     }
 
+    pub fn pointLights(self: *GPUBuffers) base.Buffer {
+        return self.point_lights[(self.staging_point_lights_ix + 1) % 2];
+    }
+
+    pub fn spotLights(self: *GPUBuffers) base.Buffer {
+        return self.spot_lights[(self.staging_spot_lights_ix + 1) % 2];
+    }
+
+    pub fn directionalLights(self: *GPUBuffers) base.Buffer {
+        return self.directional_lights[(self.staging_directional_lights_ix + 1) % 2];
+    }
+
     pub fn updateJoints(self: *GPUBuffers, ctx: base.Ctx.Query(&.{ .transport, .destroy_queue, .device, .vma_allocator, .graphics_family, .transport_family }), joints: []Mat) !void {
         try GPUBuffers.genericUpdate(Mat, .from(ctx), .{
             .vertex_shader_bit = true,
@@ -422,6 +663,18 @@ pub const GPUBuffers = struct {
 
     pub fn updateSkinnedDrawlist(self: *GPUBuffers, ctx: base.Ctx.Query(&.{ .transport, .destroy_queue, .device, .vma_allocator, .graphics_family, .transport_family }), drawlist: []SkinnedWorldInstance) !void {
         try GPUBuffers.genericUpdate(SkinnedWorldInstance, .from(ctx), .{ .compute_shader_bit = true }, &self.skinned_drawlist, &self.staging_skinned_drawlist_ix, &self.staging_skinned_drawlist_ticket, drawlist, "skinned_drawlist");
+    }
+
+    pub fn updatePointLights(self: *GPUBuffers, ctx: base.Ctx.Query(&.{ .transport, .destroy_queue, .device, .vma_allocator, .graphics_family, .transport_family }), lights: []Lights.PointLight) !void {
+        try GPUBuffers.genericUpdate(Lights.PointLight, .from(ctx), .{ .compute_shader_bit = true }, &self.point_lights, &self.staging_point_lights_ix, &self.staging_point_lights_ticket, lights, "point_lights");
+    }
+
+    pub fn updateSpotLights(self: *GPUBuffers, ctx: base.Ctx.Query(&.{ .transport, .destroy_queue, .device, .vma_allocator, .graphics_family, .transport_family }), lights: []Lights.SpotLight) !void {
+        try GPUBuffers.genericUpdate(Lights.SpotLight, .from(ctx), .{ .compute_shader_bit = true }, &self.spot_lights, &self.staging_spot_lights_ix, &self.staging_spot_lights_ticket, lights, "spot_lights");
+    }
+
+    pub fn updateDirectionalLights(self: *GPUBuffers, ctx: base.Ctx.Query(&.{ .transport, .destroy_queue, .device, .vma_allocator, .graphics_family, .transport_family }), lights: []Lights.DirectionalLight) !void {
+        try GPUBuffers.genericUpdate(Lights.DirectionalLight, .from(ctx), .{ .compute_shader_bit = true }, &self.directional_lights, &self.staging_directional_lights_ix, &self.staging_directional_lights_ticket, lights, "directional_lights");
     }
 
     fn genericUpdate(comptime T: type, ctx: base.Ctx.Query(&.{ .transport, .destroy_queue, .device, .vma_allocator, .graphics_family, .transport_family }), pipeline_stages: base.vk.PipelineStageFlags2, buffers: *[2]base.Buffer, staging_ix: *u32, ticket: *base.Transport.GroupTicket, data: []T, comptime buf_name: [:0]const u8) !void {
@@ -456,6 +709,15 @@ pub const GPUBuffers = struct {
         ctx.view.transport.unqueueGroup(self.staging_skinned_drawlist_ticket, true);
         for (0..self.skinned_drawlist.len) |i| self.skinned_drawlist[i].deinit(.from(ctx));
 
+        ctx.view.transport.unqueueGroup(self.staging_point_lights_ticket, true);
+        for (0..self.point_lights.len) |i| self.point_lights[i].deinit(.from(ctx));
+
+        ctx.view.transport.unqueueGroup(self.staging_spot_lights_ticket, true);
+        for (0..self.spot_lights.len) |i| self.spot_lights[i].deinit(.from(ctx));
+
+        ctx.view.transport.unqueueGroup(self.staging_directional_lights_ticket, true);
+        for (0..self.directional_lights.len) |i| self.directional_lights[i].deinit(.from(ctx));
+
         self.* = .{};
     }
 };
@@ -486,6 +748,7 @@ pub const Node = struct {
             model_dense: u32,
             animation: ?AnimatedInstances.Id,
         },
+        light: Lights.Id,
         nothing,
     };
 
@@ -512,6 +775,7 @@ pub const Node = struct {
 pose_pool: PosePool = .{},
 animated_instances: AnimatedInstances = .{},
 drawable_meshes: DrawableMeshes = .{},
+lights: Lights = .{},
 
 nodes_debug: std.ArrayList(NodeDebug) = .empty,
 nodes: std.MultiArrayList(struct {
@@ -547,10 +811,23 @@ pub fn initRoot(self: *Scene, alloc: Allocator) !Exposed.Id {
     return self.exposed.expose(alloc, 0);
 }
 
+pub fn pointLightCount(self: *const Scene) u32 {
+    return @intCast(self.lights.point_lights.len);
+}
+
+pub fn spotLightCount(self: *const Scene) u32 {
+    return @intCast(self.lights.spot_lights.len);
+}
+
+pub fn directionalLightCount(self: *const Scene) u32 {
+    return @intCast(self.lights.directional_lights.len);
+}
+
 pub fn deinit(self: *Scene, alloc: Allocator) void {
     self.pose_pool.deinit(alloc);
     self.animated_instances.deinit(alloc);
     self.drawable_meshes.deinit(alloc);
+    self.lights.deinit(alloc);
 
     if (debug_enabled) self.nodes_debug.deinit(alloc);
     self.nodes.deinit(alloc);
@@ -560,6 +837,7 @@ pub fn deinit(self: *Scene, alloc: Allocator) void {
     self.pose_pool = .{};
     self.animated_instances = .{};
     self.drawable_meshes = .{};
+    self.lights = .{};
 
     if (debug_enabled) self.nodes_debug = .empty;
     self.nodes = .empty;
@@ -591,6 +869,10 @@ pub fn rebuildDirtyTransforms(self: *Scene) void {
             const drawable_id = switch (node.payload) {
                 .mesh => |mesh| mesh.drawable_id,
                 .model_mesh => |mesh| mesh.drawable_id,
+                .light => |id| {
+                    self.lights.updateTransform(id, world_transforms[ix]);
+                    continue;
+                },
                 .model_anchor, .nothing => continue,
             };
             self.drawable_meshes.updateTransform(drawable_id, world_transforms[ix]);
@@ -612,6 +894,21 @@ pub fn collectIntoGPUBuffers(self: *Scene, ctx: base.Ctx.Query(&.{ .transport, .
     if (self.drawable_meshes.skinned_dirty) {
         base.zprobe.event(.debug, "collecting skinned drawlist", .{});
         try gpu_buffers.updateSkinnedDrawlist(.from(ctx), self.drawable_meshes.skinned_drawlist.items(.draw));
+    }
+
+    if (self.lights.point_dirty) {
+        try gpu_buffers.updatePointLights(.from(ctx), self.lights.point_lights.items(.light));
+        self.lights.point_dirty = false;
+    }
+
+    if (self.lights.spot_dirty) {
+        try gpu_buffers.updateSpotLights(.from(ctx), self.lights.spot_lights.items(.light));
+        self.lights.spot_dirty = false;
+    }
+
+    if (self.lights.directional_dirty) {
+        try gpu_buffers.updateDirectionalLights(.from(ctx), self.lights.directional_lights.items(.light));
+        self.lights.directional_dirty = false;
     }
 }
 
@@ -798,6 +1095,35 @@ pub fn addTemplateScene(self: *Scene, target_node: Exposed.Id, ts: *TemplateScen
                             cursor += 1;
                         }
                     },
+                    .light => |l| {
+                        const common: Lights.CommonData = .{
+                            .color = l.color,
+                            .intensity = l.intensity,
+                            .attenuation = .{
+                                .constant = l.attenuation.constant,
+                                .linear = l.attenuation.linear,
+                                .quadratic = l.attenuation.quadratic,
+                            },
+                        };
+
+                        const id = try switch (l.kind) {
+                            .point => |p| self.lights.addPointLight(alloc, common, p.radius),
+                            .spot => |s| self.lights.addSpotLight(alloc, common, .{ 0, -1, 0 }, s.range, s.inner_angle, s.outer_angle),
+                            .directional => self.lights.addDirectionalLight(alloc, common, .{ 0, -1, 0 }),
+                        };
+                        errdefer self.lights.remove(id);
+
+                        node_items[runtime_index] = .{
+                            .payload = .{ .light = id },
+                            .parent_transform_relation = .inherit_transform,
+                            .local_transform = local_transform,
+                            .self = runtime_index,
+                            .parent = parent,
+                            .child_count = 0,
+                            .subtree_size = 0,
+                        };
+                        cursor += 1;
+                    },
                 }
 
                 if (debug_enabled) self.nodes_debug.items[runtime_index] = .{
@@ -966,6 +1292,7 @@ pub fn removeTree(self: *Scene, alloc: Allocator, cmd_buf: *AssetSystem.CommandB
                 }
                 try cmd_buf.release(anchor.model_gid);
             },
+            .light => |id| self.lights.remove(id),
             .nothing => {},
         }
     }

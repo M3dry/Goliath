@@ -139,6 +139,47 @@ pub const NodeRef = struct {
 };
 
 pub const Node = struct {
+    /// Authored light data. Position and orientation come from the node's
+    /// world transform; the renderer converts this into its GPU light format.
+    pub const Light = struct {
+        pub const Attenuation = struct {
+            /// Tunable denominator: 1 / (constant + linear*d +
+            /// quadratic*d*d). Influence radius/range provides the cutoff.
+            constant: f32 = 1,
+            linear: f32 = 0,
+            quadratic: f32 = 0,
+
+            /// Inverse-square falloff uses the same coefficient data as any
+            /// other polynomial profile, so the GPU needs no profile tag.
+            pub const inverse_square: Attenuation = .{
+                .constant = 0,
+                .linear = 0,
+                .quadratic = 1,
+            };
+        };
+
+        pub const Kind = union(enum) {
+            point: struct {
+                radius: f32 = 10,
+            },
+            spot: struct {
+                range: f32 = 10,
+                /// Half angles in radians. The light shines along its local
+                /// -Y axis transformed into world space.
+                inner_angle: f32 = 0.35,
+                outer_angle: f32 = 0.5,
+            },
+            /// Parallel rays travel along the node's transformed local -Y
+            /// axis; the shading direction toward the light is the opposite.
+            directional,
+        };
+
+        color: [3]f32 = .{ 1, 1, 1 },
+        intensity: f32 = 1,
+        attenuation: Attenuation = Attenuation.inverse_square,
+        kind: Kind = .{ .point = .{} },
+    };
+
     pub const Payload = union(enum) {
         nothing,
         mesh: AssetSystem.Gid,
@@ -147,6 +188,7 @@ pub const Node = struct {
             /// user needs to ensure that the PoseId belongs to the correct PosePool (each runtime scene has a separate pool), and to the correct skeleton
             pose_overwrite: ?PosePool.PoseId = null,
         },
+        light: Light,
         // later also a scene gid
     };
 
@@ -235,7 +277,7 @@ fn acquireAll(self: *TemplateScene, cmd_buf: *AssetSystem.CommandBuffer, root: u
 
     while (try it.next(cmd_buf.alloc)) |node_ix| {
         switch (self.nodes.items[node_ix].payload) {
-            .nothing => {},
+            .nothing, .light => {},
             .mesh => |gid| try cmd_buf.request(gid),
             .model => |m| try cmd_buf.request(m.gid),
         }
@@ -248,7 +290,7 @@ fn releaseAll(self: *TemplateScene, cmd_buf: *AssetSystem.CommandBuffer, root: u
 
     while (try it.next(cmd_buf.alloc)) |node_ix| {
         switch (self.nodes.items[node_ix].payload) {
-            .nothing => {},
+            .nothing, .light => {},
             .mesh => |m| try cmd_buf.release(m.gid),
             .model => |gid| try cmd_buf.release(gid),
         }
@@ -697,7 +739,7 @@ fn countNodes(self: *TemplateScene, alloc: Allocator, as: *const AssetSystem, ex
     var exposed_poses: u32 = 0;
     while (try it.next(alloc)) |node_ix| {
         count += switch (self.nodes.items[node_ix].payload) {
-            .mesh, .nothing => 1,
+            .mesh, .nothing, .light => 1,
             .model => |m| 1 + as.model_reg.getMeshDenseIds(as.denseIndex(m.gid)).len,
         };
 

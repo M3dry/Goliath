@@ -275,7 +275,7 @@ pub fn init(alloc: Allocator, window: *zglfw.Window, app_name: [*:0]const u8) !S
         .enabled_extension_count = all_device_extensions_len,
         .pp_enabled_extension_names = &all_device_extensions,
         .enabled_layer_count = 0,
-        .pp_enabled_layer_names = undefined,
+        .pp_enabled_layer_names = null,
     }, null);
 
     const vkd = try alloc.create(DeviceWrapper);

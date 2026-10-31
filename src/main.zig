@@ -367,6 +367,12 @@ pub fn main(init: std.process.Init) !void {
 
     n1.addChild(n2);
 
+    const n3 = try ts.addNode();
+    n3.setPayload(.{ .light = .{ .intensity = 10, .kind = .{ .point = .{ .radius = 100 } } } });
+    n3.setTranslation(.{ -100, 100, 100 });
+
+    n1.addChild(n3);
+
     var asset_cmd_buf = asset_system.newCommandBuffer(gpa);
     defer asset_cmd_buf.deinit();
     try n1.acquireAll(&asset_cmd_buf);
@@ -799,6 +805,36 @@ pub fn main(init: std.process.Init) !void {
                 },
             });
 
+            const point_light_count = n1_scene.pointLightCount();
+            const point_lights = scene_gpu.pointLights();
+            const point_lights_ref = try rg.addBuffer(.{
+                .buffer = point_lights,
+                .offset = 0,
+                .size = point_lights.size,
+                .start_usage = .{ .stage = .{ .compute_shader_bit = true }, .access = .{ .shader_storage_read_bit = true } },
+                .end_usage = .{ .stage = .{ .compute_shader_bit = true }, .access = .{ .shader_storage_read_bit = true } },
+            });
+
+            const spot_light_count = n1_scene.spotLightCount();
+            const spot_lights = scene_gpu.spotLights();
+            const spot_lights_ref = try rg.addBuffer(.{
+                .buffer = spot_lights,
+                .offset = 0,
+                .size = spot_lights.size,
+                .start_usage = .{ .stage = .{ .compute_shader_bit = true }, .access = .{ .shader_storage_read_bit = true } },
+                .end_usage = .{ .stage = .{ .compute_shader_bit = true }, .access = .{ .shader_storage_read_bit = true } },
+            });
+
+            const directional_light_count = n1_scene.directionalLightCount();
+            const directional_lights = scene_gpu.directionalLights();
+            const directional_lights_ref = try rg.addBuffer(.{
+                .buffer = directional_lights,
+                .offset = 0,
+                .size = directional_lights.size,
+                .start_usage = .{ .stage = .{ .compute_shader_bit = true }, .access = .{ .shader_storage_read_bit = true } },
+                .end_usage = .{ .stage = .{ .compute_shader_bit = true }, .access = .{ .shader_storage_read_bit = true } },
+            });
+
             // Upload skinned world instances
             // {
             //     const body_dense = asset_system.denseIndex(body_mesh_gid);
@@ -922,10 +958,17 @@ pub fn main(init: std.process.Init) !void {
                 .renderables_ref = renderables_ref,
                 .instances_ref = instances_ref,
                 .arena_ref = arena_ref,
+                .point_lights_ref = point_lights_ref,
+                .spot_lights_ref = spot_lights_ref,
+                .directional_lights_ref = directional_lights_ref,
                 .cam_pos = .{ cam.position[0], cam.position[1], cam.position[2] },
                 .view_proj = cam.view_projection,
-                .lights_address = 0,
-                .light_count = 0,
+                .point_lights_address = point_lights.address,
+                .point_light_count = point_light_count,
+                .spot_lights_address = spot_lights.address,
+                .spot_light_count = spot_light_count,
+                .directional_lights_address = directional_lights.address,
+                .directional_light_count = directional_light_count,
                 .pc_buf = &pbr_pc_buf,
             });
 

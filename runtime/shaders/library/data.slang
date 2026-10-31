@@ -216,6 +216,50 @@ public struct SkinnedDrawCmdBuffer {
     public SkinnedDrawCmd cmd[];
 }
 
+public struct LightAttenuation {
+    public float constant;
+    public float linear;
+    public float quadratic;
+}
+
+public struct LightCommon {
+    public float3 color;
+    public float intensity;
+    public LightAttenuation attenuation;
+}
+
+public struct PointLight {
+    public LightCommon common;
+    public float3 position;
+    public float radius;
+}
+
+public struct PointLightBuffer {
+    public PointLight light[];
+}
+
+public struct SpotLight {
+    public LightCommon common;
+    public float3 position;
+    public float range;
+    public float inner_angle;
+    public float outer_angle;
+    public float3 forward;
+}
+
+public struct SpotLightBuffer {
+    public SpotLight light[];
+}
+
+public struct DirectionalLight {
+    public LightCommon common;
+    public float3 forward;
+}
+
+public struct DirectionalLightBuffer {
+    public DirectionalLight light[];
+}
+
 public struct SkinningArena {
     public uint write_offset;
     public uint data[];
