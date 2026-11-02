@@ -6,16 +6,16 @@
         .base = .{
             .path = "../base",
         },
-        .zmesh = .{
-            .url = "git+https://github.com/zig-gamedev/zmesh#1ccd58e75a68350d75b28bf1afffbcfa23d90087",
-            .hash = "zmesh-0.11.0-dev-oO3A5nqTCgDp-F-INyuScGOVTyVZqWg8XPgudQpKbE4o",
-        },
         .MemoryMapWriter = .{
             .url = "git+https://github.com/m3dry/MemoryMapWriter#68abfe2f644133c62f8335477a4d447a3eb0888d",
             .hash = "MemoryMapWriter-0.0.1-ssLNULghAAD3hlY7aBiE8gI7zQY-rzXFh06Dz0SDYE16",
         },
         .slang_build = .{
             .path = "../tooling/slang_build",
+        },
+        .zmesh = .{
+            .url = "git+https://github.com/zig-gamedev/zmesh#f2fc11e168f4235a07d1f4705b6892f4bbc2e248",
+            .hash = "zmesh-0.11.0-dev-oO3A5qc7EAABJ46I0taG9AnRqUN9GWeVwZyrI7jWBHhB",
         },
     },
     .paths = .{

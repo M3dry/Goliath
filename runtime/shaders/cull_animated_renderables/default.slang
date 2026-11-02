@@ -87,12 +87,17 @@ void compute(uint3 tid : SV_DispatchThreadID) {
     if (lod.geometry.weights0_offset != 0xFFFFFFFF) arena_stride -= 4;
     uint indexed_flag = lod.geometry.stride_indexed_tangents & 0x80000000u;
     uint arena_stride_packed = indexed_flag | arena_stride;
+    bool has_tangents = lod.geometry.tangent_offset != 0xFFFFFFFF;
+    uint separate_tangent_words = has_tangents && indexed_flag == 0
+        ? lod.draw_count * 4u
+        : 0;
 
-    // Allocate arena space: GeometryBuffer header + vertex_count * arena_stride.
+    // Per-corner tangents are stored before the packed vertex records.
+    // Allocate GeometryBuffer header + tangent data + vertex_count * arena_stride.
     // Round the allocation up to an even number of u32s so every region's geometry
     // starts 8-byte aligned (the header's uint64_t indices field requires it).
     const uint ARENA_HEADER_SIZE = 14;
-    uint alloc_size = (ARENA_HEADER_SIZE + lod.vertex_count * arena_stride + 1u) & ~1u;
+    uint alloc_size = (ARENA_HEADER_SIZE + separate_tangent_words + lod.vertex_count * arena_stride + 1u) & ~1u;
     uint arena_off;
     InterlockedAdd(pc.arena.write_offset, alloc_size, arena_off);
     if (arena_off + alloc_size > pc.arena_capacity) return;
@@ -102,14 +107,15 @@ void compute(uint3 tid : SV_DispatchThreadID) {
     pc.arena.data[arena_off + 1 + 0] = uint(orig_indices & 0xFFFFFFFFu); // indices low
     pc.arena.data[arena_off + 1 + 1] = uint(orig_indices >> 32u); // indices high
     pc.arena.data[arena_off + 1 + 2] = arena_stride_packed;
-    pc.arena.data[arena_off + 1 + 3] = 0; // position_offset = 0
-    pc.arena.data[arena_off + 1 + 4] = lod.geometry.normal_offset != 0xFFFFFFFF ? lod.geometry.normal_offset - pos_off : 0xFFFFFFFF;
-    pc.arena.data[arena_off + 1 + 5] = lod.geometry.tangent_offset != 0xFFFFFFFF ? lod.geometry.tangent_offset - pos_off : 0xFFFFFFFF;
-    pc.arena.data[arena_off + 1 + 6] = lod.geometry.color0_offset != 0xFFFFFFFF ? lod.geometry.color0_offset - pos_off : 0xFFFFFFFF;
-    pc.arena.data[arena_off + 1 + 7] = lod.geometry.texcoord0_offset != 0xFFFFFFFF ? lod.geometry.texcoord0_offset - pos_off : 0xFFFFFFFF;
-    pc.arena.data[arena_off + 1 + 8] = lod.geometry.texcoord1_offset != 0xFFFFFFFF ? lod.geometry.texcoord1_offset - pos_off : 0xFFFFFFFF;
-    pc.arena.data[arena_off + 1 + 9] = lod.geometry.texcoord2_offset != 0xFFFFFFFF ? lod.geometry.texcoord2_offset - pos_off : 0xFFFFFFFF;
-    pc.arena.data[arena_off + 1 + 10] = lod.geometry.texcoord3_offset != 0xFFFFFFFF ? lod.geometry.texcoord3_offset - pos_off : 0xFFFFFFFF;
+    pc.arena.data[arena_off + 1 + 3] = separate_tangent_words; // position_offset
+    pc.arena.data[arena_off + 1 + 4] = lod.geometry.normal_offset != 0xFFFFFFFF ? separate_tangent_words + lod.geometry.normal_offset - pos_off : 0xFFFFFFFF;
+    pc.arena.data[arena_off + 1 + 5] = !has_tangents ? 0xFFFFFFFF :
+        (indexed_flag != 0 ? separate_tangent_words + lod.geometry.tangent_offset - pos_off : 0);
+    pc.arena.data[arena_off + 1 + 6] = lod.geometry.color0_offset != 0xFFFFFFFF ? separate_tangent_words + lod.geometry.color0_offset - pos_off : 0xFFFFFFFF;
+    pc.arena.data[arena_off + 1 + 7] = lod.geometry.texcoord0_offset != 0xFFFFFFFF ? separate_tangent_words + lod.geometry.texcoord0_offset - pos_off : 0xFFFFFFFF;
+    pc.arena.data[arena_off + 1 + 8] = lod.geometry.texcoord1_offset != 0xFFFFFFFF ? separate_tangent_words + lod.geometry.texcoord1_offset - pos_off : 0xFFFFFFFF;
+    pc.arena.data[arena_off + 1 + 9] = lod.geometry.texcoord2_offset != 0xFFFFFFFF ? separate_tangent_words + lod.geometry.texcoord2_offset - pos_off : 0xFFFFFFFF;
+    pc.arena.data[arena_off + 1 + 10] = lod.geometry.texcoord3_offset != 0xFFFFFFFF ? separate_tangent_words + lod.geometry.texcoord3_offset - pos_off : 0xFFFFFFFF;
     pc.arena.data[arena_off + 1 + 11] = 0xFFFFFFFF; // joints0_offset = null
     pc.arena.data[arena_off + 1 + 12] = 0xFFFFFFFF; // weights0_offset = null
 

@@ -10,6 +10,7 @@ const zgui = base.zgui;
 const zm = base.zmath;
 
 const zmesh = runtime.zmesh;
+const zcgltf = zmesh.io.zcgltf;
 
 const Culling = runtime.Culling;
 
@@ -62,6 +63,130 @@ fn geometryIngest(lod: runtime.Mesh.Lod) runtime.AssetSystem.GeometryRegistry.In
         .weights0_offset = g.weights0_offset,
         .data = lod.geometry.data,
     };
+}
+
+/// Adds meshoptimizer-generated per-corner tangents to a glTF primitive when
+/// its normal-mapped material needs them and the source does not provide them.
+fn generatePrimitiveTangents(
+    alloc: std.mem.Allocator,
+    data: *zcgltf.Data,
+    mesh_index: u32,
+    prim_index: u32,
+    result: *runtime.MeshIO.GltfPrimitiveResult,
+) !void {
+    const meshes = data.meshes orelse return;
+    const mesh = &meshes[mesh_index];
+    const prim = &mesh.primitives[prim_index];
+
+    var position_accessor: ?*zcgltf.Accessor = null;
+    var normal_accessor: ?*zcgltf.Accessor = null;
+    var authored_tangents = false;
+    for (prim.attributes[0..prim.attributes_count]) |attribute| {
+        switch (attribute.type) {
+            .position => position_accessor = attribute.data,
+            .normal => normal_accessor = attribute.data,
+            .tangent => authored_tangents = true,
+            else => {},
+        }
+    }
+    if (authored_tangents) return;
+
+    if (result.material_index < 0) return;
+    const material_index: usize = @intCast(result.material_index);
+    const materials = data.materials orelse return;
+    if (material_index >= data.materials_count) return;
+    const normal_view = runtime.Texture.parseTextureView(data, materials[material_index].normal_texture);
+    if (normal_view.texture_index == null) return;
+
+    const normal_texcoord = if (normal_view.transform) |transform|
+        transform.texcoord_override orelse normal_view.texcoord
+    else
+        normal_view.texcoord;
+    if (normal_texcoord >= 4) return error.UnsupportedNormalMapTexcoord;
+
+    var uv_accessor: ?*zcgltf.Accessor = null;
+    for (prim.attributes[0..prim.attributes_count]) |attribute| {
+        if (attribute.type == .texcoord and attribute.index == @as(i32, @intCast(normal_texcoord))) {
+            uv_accessor = attribute.data;
+            break;
+        }
+    }
+    const position = position_accessor orelse return;
+    const normal = normal_accessor orelse return;
+    const uv = uv_accessor orelse return;
+    if (position.type.numComponents() != 3 or normal.type.numComponents() != 3 or uv.type.numComponents() != 2) return error.InvalidTangentAttributes;
+
+    const vertex_count = position.count;
+    if (normal.count != vertex_count or uv.count != vertex_count) return error.InvalidTangentAttributes;
+
+    const position_values = try alloc.alloc(f32, vertex_count * 3);
+    defer alloc.free(position_values);
+    const normal_values = try alloc.alloc(f32, vertex_count * 3);
+    defer alloc.free(normal_values);
+    const uv_values = try alloc.alloc(f32, vertex_count * 2);
+    defer alloc.free(uv_values);
+    _ = position.unpackFloats(position_values);
+    _ = normal.unpackFloats(normal_values);
+    _ = uv.unpackFloats(uv_values);
+
+    const positions = try alloc.alloc([3]f32, vertex_count);
+    defer alloc.free(positions);
+    const normals = try alloc.alloc([3]f32, vertex_count);
+    defer alloc.free(normals);
+    const uvs = try alloc.alloc([2]f32, vertex_count);
+    defer alloc.free(uvs);
+    for (0..vertex_count) |i| {
+        positions[i] = .{ position_values[i * 3], position_values[i * 3 + 1], position_values[i * 3 + 2] };
+        normals[i] = .{ normal_values[i * 3], normal_values[i * 3 + 1], normal_values[i * 3 + 2] };
+        uvs[i] = .{ uv_values[i * 2], uv_values[i * 2 + 1] };
+    }
+
+    var indices: ?[]u32 = null;
+    defer if (indices) |slice| alloc.free(slice);
+    if (prim.indices) |index_accessor| {
+        indices = try alloc.alloc(u32, index_accessor.unpackIndicesCount());
+        _ = index_accessor.unpackIndices(indices.?);
+    }
+    const draw_count = if (indices) |slice| slice.len else vertex_count;
+    const tangents = try alloc.alloc(f32, draw_count * 4);
+    defer alloc.free(tangents);
+    const indices_const: ?[]const u32 = if (indices) |slice| slice else null;
+    zmesh.opt.generateTangents(
+        tangents,
+        indices_const,
+        [3]f32,
+        positions,
+        [3]f32,
+        normals,
+        [2]f32,
+        uvs,
+        .{ .compatible = true },
+    );
+
+    // MeshIO stores the index buffer (when present) and packed vertices in
+    // geometry data. Append the per-corner float4 tangent stream after them.
+    const old_source = result.mesh_io.source;
+    var source_reader = std.Io.Reader.fixed(old_source);
+    _ = try source_reader.takeStruct(runtime.Mesh.Header, .little);
+    const lod_entry = try source_reader.takeStruct(runtime.Mesh.LODEntry, .little);
+    const geometry_offset: usize = @intCast(lod_entry.geometry_offset);
+    var meta_reader = std.Io.Reader.fixed(old_source[geometry_offset..]);
+    var meta = try meta_reader.takeStruct(runtime.Mesh.GeometryMeta, .little);
+    const tangent_bytes = std.mem.sliceAsBytes(tangents);
+
+    const new_source = try alloc.alloc(u8, old_source.len + tangent_bytes.len);
+    errdefer alloc.free(new_source);
+    @memcpy(new_source[0..old_source.len], old_source);
+    @memcpy(new_source[old_source.len..], tangent_bytes);
+
+    meta.tangent_offset = @intCast(meta.vertex_size / @sizeOf(u32));
+    meta.vertex_size += @intCast(tangent_bytes.len);
+    meta.stride &= runtime.Mesh.Geometry.stride_mask;
+    var meta_writer = std.Io.Writer.fixed(new_source[geometry_offset .. geometry_offset + @sizeOf(runtime.Mesh.GeometryMeta)]);
+    try meta_writer.writeStruct(meta, .little);
+
+    result.mesh_io.source = new_source;
+    alloc.free(old_source);
 }
 
 /// single-lod mesh blob pointing at an ingested geometry; material gids are
@@ -219,13 +344,15 @@ pub fn main(init: std.process.Init) !void {
 
         // geometry + mesh assets for the two rendered gltf primitives; meshes
         // get soft deps on their geometries via MeshRegistry.ingest
-        const gltf_result0 = try runtime.MeshIO.fromGltfPrimitive(gpa, gltf_data, 0, 0);
+        var gltf_result0 = try runtime.MeshIO.fromGltfPrimitive(gpa, gltf_data, 0, 0);
         defer gpa.free(gltf_result0.name);
         defer gltf_result0.mesh_io.deinit(gpa);
+        try generatePrimitiveTangents(gpa, gltf_data, 0, 0, &gltf_result0);
 
-        const gltf_result1 = try runtime.MeshIO.fromGltfPrimitive(gpa, gltf_data, 1, 0);
+        var gltf_result1 = try runtime.MeshIO.fromGltfPrimitive(gpa, gltf_data, 1, 0);
         defer gpa.free(gltf_result1.name);
         defer gltf_result1.mesh_io.deinit(gpa);
+        try generatePrimitiveTangents(gpa, gltf_data, 1, 0, &gltf_result1);
 
         const body_mesh = try runtime.Mesh.init(gpa, gltf_result1.mesh_io.source);
         defer body_mesh.deinit(gpa);
@@ -368,7 +495,8 @@ pub fn main(init: std.process.Init) !void {
     n1.addChild(n2);
 
     const n3 = try ts.addNode();
-    n3.setPayload(.{ .light = .{ .intensity = 10, .kind = .{ .point = .{ .radius = 100 } } } });
+    // n3.setPayload(.{ .light = .{ .intensity = 10, .kind = .{ .point = .{ .radius = 100 } } } });
+    n3.setPayload(.{ .light = .{ .intensity = 10, .kind = .directional } });
     n3.setTranslation(.{ -100, 100, 100 });
 
     n1.addChild(n3);

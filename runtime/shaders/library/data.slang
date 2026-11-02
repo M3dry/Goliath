@@ -39,12 +39,12 @@ public struct Vertex {
     public float4 weights;
 }
 
-public Vertex load_vertex(GeometryBuffer* geo, uint vert_ix) {
+public Vertex load_vertex(GeometryBuffer* geo, uint index) {
     uint stride = get_stride(geo);
 
-    uint vert_index = vert_ix;
+    uint vert_index = index;
     if (geo.indices != 0) {
-        vert_index = ((uint*)geo.indices)[vert_ix];
+        vert_index = ((uint*)geo.indices)[index];
     }
 
     uint base = vert_index * stride;
@@ -80,12 +80,21 @@ public Vertex load_vertex(GeometryBuffer* geo, uint vert_ix) {
     }
 
     if (geo.tangent_offset != 0xFFFFFFFF) {
-        vert.tangent = asfloat(uint4(
-            geo.data[base + geo.tangent_offset],
-            geo.data[base + geo.tangent_offset + 1],
-            geo.data[base + geo.tangent_offset + 2],
-            geo.data[base + geo.tangent_offset + 3]
-        ));
+        if (tangents_indexed(geo)) {
+            vert.tangent = asfloat(uint4(
+                geo.data[base + geo.tangent_offset],
+                geo.data[base + geo.tangent_offset + 1],
+                geo.data[base + geo.tangent_offset + 2],
+                geo.data[base + geo.tangent_offset + 3]
+            ));
+        } else {
+            vert.tangent = asfloat(uint4(
+                geo.data[geo.tangent_offset + index * 4],
+                geo.data[geo.tangent_offset + index * 4 + 1],
+                geo.data[geo.tangent_offset + index * 4 + 2],
+                geo.data[geo.tangent_offset + index * 4 + 3],
+            ));
+        }
     } else {
         vert.tangent = asfloat(uint4(0xFFffFFff, 0xFFffFFff, 0xFFffFFff, 0xFFffFFff));
     }

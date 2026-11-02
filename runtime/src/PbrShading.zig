@@ -116,7 +116,10 @@ pub const GltfPBRInstance = struct {
         const nt = Texture.parseTextureView(data, mat.normal_texture);
         if (nt.texture_index) |ix| {
             inst.normal_map = ix;
-            inst.normal_texcoord = nt.texcoord;
+            inst.normal_texcoord = if (nt.transform) |transform|
+                transform.texcoord_override orelse nt.texcoord
+            else
+                nt.texcoord;
             inst.normal_factor = nt.scale;
         }
         const ot = Texture.parseTextureView(data, mat.occlusion_texture);
@@ -208,7 +211,7 @@ pub fn init(ctx: base.Ctx.Query(&.{ .device, .render_extent }), vis_set_layout: 
     };
 }
 
-pub fn deinit(self: *Self, ctx: base.Ctx.Query(&.{ .device })) void {
+pub fn deinit(self: *Self, ctx: base.Ctx.Query(&.{.device})) void {
     self.pipeline.deinit(ctx);
     ctx.view.device.destroyDescriptorSetLayout(self.ubo_set_layout, null);
 }

@@ -55,10 +55,17 @@ VSOutput vertex(uint vert_id : SV_VertexID, uint draw_id : SV_DrawIndex) {
     }
 
     if (target_geo.tangent_offset != 0xFFFFFFFF) {
-        target_geo.data[base + target_geo.tangent_offset + 0] = asuint(skinned_tangent.x);
-        target_geo.data[base + target_geo.tangent_offset + 1] = asuint(skinned_tangent.y);
-        target_geo.data[base + target_geo.tangent_offset + 2] = asuint(skinned_tangent.z);
-        target_geo.data[base + target_geo.tangent_offset + 3] = asuint(skinned_tangent.w);
+        uint write_pos;
+        if (tangents_indexed(cmd.original_geometry)) {
+            write_pos = base + target_geo.tangent_offset;
+        } else {
+            write_pos = target_geo.tangent_offset + vert_id * 4u;
+        }
+
+        target_geo.data[write_pos + 0] = asuint(skinned_tangent.x);
+        target_geo.data[write_pos + 1] = asuint(skinned_tangent.y);
+        target_geo.data[write_pos + 2] = asuint(skinned_tangent.z);
+        target_geo.data[write_pos + 3] = asuint(skinned_tangent.w);
     }
 
     if (target_geo.color0_offset != 0xFFFFFFFF) {

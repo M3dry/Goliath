@@ -208,13 +208,17 @@ void compute(uint3 tid : SV_DispatchThreadID) {
     float4 metallic_roughness_sample = get_texture(inst.metallic_roughness_map).SampleGrad(uv0, uv0_ddx, uv0_ddy);
     float metallic = inst.metallic_factor * metallic_roughness_sample.b;
     float roughness = inst.roughness_factor * metallic_roughness_sample.g;
-    float3 normal_map_value = get_texture(inst.normal_map).SampleGrad(uv0, uv0_ddx, uv0_ddy).rgb;
+    Interpolated2 normal_uv = interp.texcoord0;
+    if (inst.normal_texcoord == 1) normal_uv = interp.texcoord1;
+    else if (inst.normal_texcoord == 2) normal_uv = interp.texcoord2;
+    else if (inst.normal_texcoord == 3) normal_uv = interp.texcoord3;
+    float3 normal_map_value = get_texture(inst.normal_map).SampleGrad(normal_uv.value, normal_uv.ddx, normal_uv.ddy).rgb;
     normal_map_value = normal_map_value * 2.0 - 1.0;
     normal_map_value.xy *= inst.normal_factor;
     float occlusion = inst.occlusion_factor * get_texture(inst.occlusion_map).SampleGrad(uv0, uv0_ddx, uv0_ddy).r;
     float3 emissive = inst.emissive_factor * get_texture(inst.emissive_map).SampleGrad(uv0, uv0_ddx, uv0_ddy).rgb;
 
-    TangentFrame TBN_normal = reconstruct_TBN(world_normal, interp.pos, interp.texcoord0);
+    TangentFrame TBN_normal = reconstruct_TBN(world_normal, interp.pos, normal_uv);
     float3 normal = normalize(
         TBN_normal.tangent * normal_map_value.x +
         TBN_normal.bitangent * normal_map_value.y +
