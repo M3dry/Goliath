@@ -14,6 +14,7 @@ const PosePool = @import("PosePool.zig");
 const TemplateScene = @import("TemplateScene.zig");
 const DisjointRanges = base.util.DisjointRanges;
 const Range = base.util.Range;
+const AnimatorParams = @import("Animator.zig").Params;
 
 // TODO: take in as comptime param to the functins that use this one/carry it comptime on the struct (probably better)
 const debug_enabled = build_options.debug_build;
@@ -572,8 +573,6 @@ const Lights = struct {
 
 pub const GPUBuffers = struct {
     joints: [2]base.Buffer = .{ .empty, .empty },
-    staging_joints_ix: u32 = 0,
-    staging_joints_ticket: base.Transport.GroupTicket = .none,
 
     static_drawlist: [2]base.Buffer = .{ .empty, .empty },
     staging_static_drawlist_ix: u32 = 0,
@@ -596,10 +595,10 @@ pub const GPUBuffers = struct {
     staging_directional_lights_ticket: base.Transport.GroupTicket = .none,
 
     pub fn tick(self: *GPUBuffers, ctx: base.Ctx.Query(&.{ .transport })) !void {
-        if (try ctx.view.transport.isGroupReady(self.staging_joints_ticket)) {
-            self.staging_joints_ix = (self.staging_joints_ix + 1) % 2;
-            self.staging_joints_ticket = .none;
-        }
+        // if (try ctx.view.transport.isGroupReady(self.staging_joints_ticket)) {
+        //     self.staging_joints_ix = (self.staging_joints_ix + 1) % 2;
+        //     self.staging_joints_ticket = .none;
+        // }
 
         if (try ctx.view.transport.isGroupReady(self.staging_static_drawlist_ticket)) {
             self.staging_static_drawlist_ix = (self.staging_static_drawlist_ix + 1) % 2;
@@ -627,8 +626,8 @@ pub const GPUBuffers = struct {
         }
     }
 
-    pub fn jointMatrices(self: *GPUBuffers) base.Buffer {
-        return self.joints[(self.staging_joints_ix + 1) % 2];
+    pub fn jointMatrices(self: *GPUBuffers, ctx: base.Ctx.Query(&.{ .current_frame })) base.Buffer {
+        return self.joints[ctx.view.current_frame];
     }
 
     pub fn staticDrawlist(self: *GPUBuffers) base.Buffer {
@@ -651,10 +650,25 @@ pub const GPUBuffers = struct {
         return self.directional_lights[(self.staging_directional_lights_ix + 1) % 2];
     }
 
-    pub fn updateJoints(self: *GPUBuffers, ctx: base.Ctx.Query(&.{ .transport, .destroy_queue, .device, .vma_allocator, .graphics_family, .transport_family }), joints: []Mat) !void {
-        try GPUBuffers.genericUpdate(Mat, .from(ctx), .{
-            .vertex_shader_bit = true,
-        }, &self.joints, &self.staging_joints_ix, &self.staging_joints_ticket, joints, "joints");
+    pub fn updateJoints(self: *GPUBuffers, ctx: base.Ctx.Query(&.{ .transport, .destroy_queue, .device, .vma_allocator, .graphics_family, .transport_family }), current_frame: u32, joints: []Mat) !void {
+        const buf = &self.joints[current_frame];
+        if (buf.size < joints.len * @sizeOf(Mat)) {
+            buf.deinit(.from(ctx));
+
+            buf.* = try .init(.from(ctx), .graphics, "scene joints", joints.len * @sizeOf(Mat), .{  .transfer_dst_bit = true, .storage_buffer_bit = true }, .cpu_to_gpu_staging);
+        }
+        if (buf.mapped) |mapped| {
+            @memcpy(mapped[0..@sizeOf(Mat) * joints.len], std.mem.sliceAsBytes(joints));
+        } else {
+            base.zprobe.event(.err, "scene joints buffer not mapped", .{
+                .current_frame = current_frame,
+                .joints_len = joints.len,
+                .buf_addr = buf.address,
+            });
+            return;
+        }
+
+        if (!buf.coherent) buf.flush(.from(ctx), 0, buf.size);
     }
 
     pub fn updateStaticDrawlist(self: *GPUBuffers, ctx: base.Ctx.Query(&.{ .transport, .destroy_queue, .device, .vma_allocator, .graphics_family, .transport_family }), drawlist: []StaticWorldInstance) !void {
@@ -700,7 +714,7 @@ pub const GPUBuffers = struct {
     }
 
     pub fn deinit(self: *GPUBuffers, ctx: base.Ctx.Query(&.{ .transport, .destroy_queue })) void {
-        ctx.view.transport.unqueueGroup(self.staging_joints_ticket, true);
+        // ctx.view.transport.unqueueGroup(self.staging_joints_ticket, true);
         for (0..self.joints.len) |i| self.joints[i].deinit(.from(ctx));
 
         ctx.view.transport.unqueueGroup(self.staging_static_drawlist_ticket, true);
@@ -880,10 +894,25 @@ pub fn rebuildDirtyTransforms(self: *Scene) void {
     }
 }
 
-pub fn collectIntoGPUBuffers(self: *Scene, ctx: base.Ctx.Query(&.{ .transport, .destroy_queue, .device, .vma_allocator, .graphics_family, .transport_family }), gpu_buffers: *GPUBuffers) !void {
+pub fn prepareForAnimation(self: *Scene) AnimatorParams {
+    const slice = self.animated_instances.instances.slice();
+    self.animated_instances.dirty = true; // TODO: possibly better dirty tracking? so we aren't reuploading the whole buffer
+    return .{
+        .pose_pool = &self.pose_pool,
+
+        .skins = slice.items(.skins),
+        .poses = slice.items(.pose),
+        .joint_ranges = slice.items(.joint_range),
+        .revisions = slice.items(.revision),
+
+        .out_joint_mats = self.animated_instances.joints.items,
+    };
+}
+
+pub fn collectIntoGPUBuffers(self: *Scene, ctx: base.Ctx.Query(&.{ .transport, .destroy_queue, .device, .vma_allocator, .graphics_family, .transport_family }), current_frame: u32, gpu_buffers: *GPUBuffers) !void {
     if (self.animated_instances.dirty) {
         self.animated_instances.dirty = false;
-        try gpu_buffers.updateJoints(.from(ctx), self.animated_instances.joints.items);
+        try gpu_buffers.updateJoints(.from(ctx), current_frame, self.animated_instances.joints.items);
     }
 
     if (self.drawable_meshes.static_dirty) {
@@ -892,8 +921,8 @@ pub fn collectIntoGPUBuffers(self: *Scene, ctx: base.Ctx.Query(&.{ .transport, .
     }
 
     if (self.drawable_meshes.skinned_dirty) {
-        base.zprobe.event(.debug, "collecting skinned drawlist", .{});
         try gpu_buffers.updateSkinnedDrawlist(.from(ctx), self.drawable_meshes.skinned_drawlist.items(.draw));
+        self.drawable_meshes.skinned_dirty = false;
     }
 
     if (self.lights.point_dirty) {

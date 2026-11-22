@@ -15,8 +15,8 @@ pub const Pose = struct {
     local: []TRS,
     skeleton: u32,
 
-    pub fn resetPose(self: *Pose, as: *const AssetSystem) void {
-        const skeleton = as.skeleton_reg.getSkeleton(self.skeleton);
+    pub fn resetPose(self: *const Pose, sr: *const AssetSystem.SkeletonRegistry) void {
+        const skeleton = sr.getSkeleton(self.skeleton);
         std.debug.assert(skeleton.bind_local_transforms.len == self.local.len);
 
         @memcpy(self.local, skeleton.bind_local_transforms);
@@ -146,17 +146,24 @@ pub const SkeletonPool = struct {
         return cs.toConstView(try self.getPose(id));
     }
 
+    pub fn getModelPose(self: *SkeletonPool, id: StableId) ![]const zm.Mat {
+        try self.checkId(id);
+        const ix = self.getIx(id);
+
+        return self.model.items[ix..][0..self.joint_count];
+    }
+
     pub fn editPose(self: *SkeletonPool, id: StableId) !Pose {
         return self.getPose(id);
     }
 
-    pub fn finalizeEdit(self: *SkeletonPool, as: *const AssetSystem, id: StableId) !void {
+    pub fn finalizeEdit(self: *SkeletonPool, sr: *const AssetSystem.SkeletonRegistry, id: StableId) !void {
         _ = try self.checkId(id);
 
-        const skeleton = as.skeleton_reg.getSkeleton(self.skeleton);
-        std.debug.assert(skeleton.bind_local_transforms.len == self.local.len);
+        const skeleton = sr.getSkeleton(self.skeleton);
+        std.debug.assert(skeleton.bind_local_transforms.len == self.local.items.len);
 
-        Animation.buildModelPose(skeleton, self.local, self.model.items[self.getIx(id)..][0..self.joint_count]) catch unreachable;
+        Animation.buildModelPose(skeleton, self.local.items, self.model.items[self.getIx(id)..][0..self.joint_count]) catch unreachable;
 
         self.revisions.items[id.slot] += 1;
     }
@@ -240,18 +247,7 @@ pub fn releasePose(self: *PosePool, alloc: Allocator, pose: PoseId) !void {
     });
 }
 
-
-// pub fn removePose(self: *PosePool, alloc: Allocator, pose: PoseId) !void {
-//     if (self.pools.items.len <= pose.skeleton) return;
-//
-//     const pool = &self.pools.items[pose.skeleton];
-//     pool.removePose(alloc, .{
-//         .gen = pose.gen,
-//         .slot = pose.slot,
-//     }) catch return;
-// }
-
-pub fn getConstPose(self: *PosePool, pose: PoseId) !ConstPose {
+pub fn getConstPose(self: *const PosePool, pose: PoseId) !ConstPose {
     if (self.pools.items.len <= pose.skeleton) return error.NoSkeletonPool;
 
     const pool = &self.pools.items[pose.skeleton];
@@ -261,37 +257,37 @@ pub fn getConstPose(self: *PosePool, pose: PoseId) !ConstPose {
     });
 }
 
-pub const Finalizer = struct {
-    pool: *PosePool,
-    pose: PoseId,
-
-    pub fn finalize(self: Finalizer, as: *const AssetSystem) void {
-        if (self.pool.pools.items.len <= self.pose.skeleton) return;
-
-        const skeleton_pool = &self.pool.pools.items[self.pose.skeleton];
-        skeleton_pool.finalizeEdit(as, .{
-            .gen = self.pose.gen,
-            .slot = self.pose.slot,
-        }) catch {};
-    }
-};
-
-pub fn editPose(self: *PosePool, pose: PoseId) !struct{Finalizer, Pose} {
+pub fn getModelPose(self: *const PosePool, pose: PoseId) ![]const zm.Mat {
     if (self.pools.items.len <= pose.skeleton) return error.NoSkeletonPool;
 
     const pool = &self.pools.items[pose.skeleton];
-    const p = try pool.editPose(.{
+    return pool.getModelPose(.{
         .gen = pose.gen,
         .slot = pose.slot,
     });
-
-    return .{
-        .{ .pool = self, .pose = pose },
-        p
-    };
 }
 
-pub fn getRevision(self: *PosePool, pose: PoseId) !u64 {
+pub fn finalize(self: *PosePool, pose: PoseId, sr: *const AssetSystem.SkeletonRegistry) void {
+    if (self.pools.items.len <= pose.skeleton) return;
+
+    const skeleton_pool = &self.pools.items[pose.skeleton];
+    skeleton_pool.finalizeEdit(sr, .{
+        .gen = pose.gen,
+        .slot = pose.slot,
+    }) catch {};
+}
+
+pub fn editPose(self: *PosePool, pose: PoseId) !Pose {
+    if (self.pools.items.len <= pose.skeleton) return error.NoSkeletonPool;
+
+    const pool = &self.pools.items[pose.skeleton];
+    return try pool.editPose(.{
+        .gen = pose.gen,
+        .slot = pose.slot,
+    });
+}
+
+pub fn getRevision(self: *const PosePool, pose: PoseId) !u64 {
     if (self.pools.items.len <= pose.skeleton) return error.NoSkeletonPool;
 
     const pool = &self.pools.items[pose.skeleton];

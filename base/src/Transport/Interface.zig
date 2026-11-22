@@ -424,6 +424,7 @@ pub const GroupUpload = struct {
 pub const VTable = struct {
     init: *const fn (*Interface, *root.Ctx, std.mem.Allocator) InitError!void,
     deinit: *const fn (*Interface) void,
+    stop_worker: *const fn (*Interface) void,
     upload_buffer: *const fn (*Interface, bool, []const u8, ?FreeFn, ?*anyopaque, vk.Buffer, u32, vk.PipelineStageFlags2, vk.AccessFlags2, bool) UploadError!Ticket,
     upload_image: *const fn (*Interface, bool, vk.Format, vk.Extent3D, []const u8, ?FreeFn, ?*anyopaque, vk.Image, vk.ImageSubresourceLayers, vk.Offset3D, vk.ImageLayout, vk.ImageLayout, vk.PipelineStageFlags2, vk.AccessFlags2, bool) ImageUploadError!Ticket,
     begin_group: *const fn (*Interface) GroupCreateError!GroupUpload,
@@ -451,6 +452,11 @@ pub fn init(self: *Interface, ctx: *root.Ctx, alloc: std.mem.Allocator, staging_
 
     try self.vtable.init(self, ctx, alloc);
     self.staging = .init(staging_alloc, ctx.io);
+}
+
+/// Stops worker submissions without waiting for GPU completion or destroying transport resources; deinit remains required.
+pub fn stopWorker(self: *Interface) void {
+    self.vtable.stop_worker(self);
 }
 
 pub fn deinit(self: *Interface) void {

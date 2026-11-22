@@ -45,7 +45,7 @@ pub const Ctx = struct {
     window: *zglfw.Window,
     io: std.Io,
     graphics: GraphicsCtx,
-    graphics_submit_lock: *std.Io.Mutex,
+    device_queue_lock: *std.Io.Mutex,
     transport: Transport,
     frames: []Frame,
     swapchain: Swapchain,
@@ -84,9 +84,9 @@ pub const Ctx = struct {
     pub fn init(ctx: *Ctx, alloc: Allocator, io: std.Io, name: [:0]const u8, window_opts: Opts) !void {
         ctx.current_frame = 0;
         ctx.io = io;
-        ctx.graphics_submit_lock = try alloc.create(std.Io.Mutex);
-        ctx.graphics_submit_lock.* = .init;
-        errdefer alloc.destroy(ctx.graphics_submit_lock);
+        ctx.device_queue_lock = try alloc.create(std.Io.Mutex);
+        ctx.device_queue_lock.* = .init;
+        errdefer alloc.destroy(ctx.device_queue_lock);
 
         try zglfw.init();
 
@@ -175,7 +175,7 @@ pub const Ctx = struct {
 
     pub fn deinit(self: *Ctx, alloc: Allocator) void {
         self.transport.deinit();
-        alloc.destroy(self.graphics_submit_lock);
+        alloc.destroy(self.device_queue_lock);
 
         for (&self.descriptor_pools) |*pool| {
             pool.deinit(.from(self), alloc);
@@ -404,10 +404,9 @@ pub const Ctx = struct {
 
             self.timeline_value += 1;
 
-            // graphics queue is externally synchronized; worker-side ownership
-            // handoffs submit through the same lock
-            self.graphics_submit_lock.lockUncancelable(self.io);
-            defer self.graphics_submit_lock.unlock(self.io);
+            // Queue operations share this lock with the transport worker and device-idle waits.
+            self.device_queue_lock.lockUncancelable(self.io);
+            defer self.device_queue_lock.unlock(self.io);
 
             try self.graphics.dev.queueSubmit2(self.graphics.graphics_queue, (&vk.SubmitInfo2{
                 .wait_semaphore_info_count = 1,
@@ -720,8 +719,12 @@ pub const Swapchain = struct {
         ctx.view.device.destroySwapchainKHR(self.handle, null);
     }
 
-    pub fn recreate(self: *Swapchain, alloc: Allocator, ctx: Ctx.Query(&.{ .instance, .pdevice, .surface, .device, .graphics_queue }), extent: vk.Extent2D) !void {
-        try ctx.view.device.queueWaitIdle(ctx.view.graphics_queue);
+    pub fn recreate(self: *Swapchain, alloc: Allocator, ctx: Ctx.Query(&.{ .instance, .pdevice, .surface, .device, .graphics_queue, .device_queue_lock, .io }), extent: vk.Extent2D) !void {
+        {
+            ctx.view.device_queue_lock.lockUncancelable(ctx.view.io);
+            defer ctx.view.device_queue_lock.unlock(ctx.view.io);
+            try ctx.view.device.queueWaitIdle(ctx.view.graphics_queue);
+        }
 
         self.deinitExceptSwapchain(.from(ctx), alloc);
 

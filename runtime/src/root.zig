@@ -14,6 +14,7 @@ pub const Culling = @import("Culling.zig");
 pub const AssetSystem = @import("AssetSystem.zig");
 pub const Scene = @import("Scene.zig");
 pub const TemplateScene = @import("TemplateScene.zig");
+pub const animator = @import("Animator.zig");
 
 test  {
     @import("std").testing.refAllDecls(@This());

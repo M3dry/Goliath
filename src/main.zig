@@ -210,6 +210,8 @@ fn meshBlob(mesh: *const runtime.Mesh, geometry_gid: runtime.AssetSystem.Gid, sc
 }
 
 pub fn main(init: std.process.Init) !void {
+    std.debug.print("", .{}); // zig quirk: need to initialize the stderr (and probably other stuff) before window creation, otherwise we get a error in the panic handler lol (on sway atleast, effin wayland smh)
+
     var file_subscriber: base.zprobe.FileSubscriber = undefined;
     base.zprobe.FileSubscriber.init(&file_subscriber, init.io, std.Io.File.stdout(), &.{}, "Stdout");
     defer file_subscriber.writer.flush() catch {};
@@ -477,6 +479,7 @@ pub fn main(init: std.process.Init) !void {
 
     var ts = runtime.TemplateScene.init(gpa, ts_nalloc_alloc);
     defer ts.deinit();
+    const animated_paladin_group = ts.newExposeGroup();
 
     const n1 = try ts.addNode();
     n1.setPayload(.{ .model = .{
@@ -491,6 +494,7 @@ pub fn main(init: std.process.Init) !void {
     } });
     // n1.setScale(.{ 0.005, 0.005, 0.005 });
     n2.setTranslation(.{ 100, 100, 100 });
+    n2.expose(.{ .pose = animated_paladin_group });
 
     n1.addChild(n2);
 
@@ -515,12 +519,26 @@ pub fn main(init: std.process.Init) !void {
     const n1_scene_root = try n1_scene.initRoot(gpa);
     try n1_scene.addTemplateScene(n1_scene_root, &n1_pb, &asset_system, gpa, ts_nalloc_alloc);
 
+    const paladins = n1_pb.exposed_groups.poses(animated_paladin_group);
+    std.debug.assert(paladins.len == 1);
+    const paladin_poseid = paladins[0];
+    const paladin_anims = asset_system.skeleton_reg.getAnimations(paladin_poseid.skeleton);
+
     n1_scene.rebuildDirtyTransforms();
 
     var scene_gpu: runtime.Scene.GPUBuffers = .{};
     defer scene_gpu.deinit(.from(&ctx));
 
-    try n1_scene.collectIntoGPUBuffers(.from(&ctx), &scene_gpu);
+    {
+        const paladin_pose = try n1_scene.pose_pool.editPose(paladin_poseid);
+        defer n1_scene.pose_pool.finalize(paladin_poseid, &asset_system.skeleton_reg);
+
+        paladin_pose.resetPose(&asset_system.skeleton_reg);
+    }
+
+    try runtime.animator.animate(n1_scene.prepareForAnimation());
+
+    try n1_scene.collectIntoGPUBuffers(.from(&ctx), ctx.current_frame, &scene_gpu);
 
     const pbr_schema_id = asset_system.denseIndex(pbr_schema_gid);
 
@@ -617,7 +635,20 @@ pub fn main(init: std.process.Init) !void {
     var mouse_captured = false;
     var camera_speed: f32 = 2.0;
 
-    defer ctx.graphics.dev.deviceWaitIdle() catch {};
+    // Wheel notches arrive as one large delta (1.5 here), touchpads as a stream
+    // of small deltas. Damp the smooth deltas so a swipe doesn't change speed
+    // much faster than a few wheel notches.
+    const wheel_notch: f32 = 1.5;
+    const wheel_speed_gain: f32 = 1.15;
+    const touchpad_speed_gain: f32 = 1.04;
+
+    defer {
+        // Keep the worker from submitting after deviceWaitIdle and during resource teardown.
+        ctx.transport.interface().stopWorker();
+        ctx.device_queue_lock.lockUncancelable(ctx.io);
+        defer ctx.device_queue_lock.unlock(ctx.io);
+        ctx.graphics.dev.deviceWaitIdle() catch {};
+    }
     var timer = base.timing.FrameTimer.init(1.0 / 60.0);
     while (!ctx.window.shouldClose()) {
         timer.tick();
@@ -655,9 +686,12 @@ pub fn main(init: std.process.Init) !void {
                     const m = input.mouseDelta();
                     cam.rotate(@floatCast(m.x * 0.001), @floatCast(-m.y * 0.001));
 
-                    const scroll = input.scrollDelta();
-                    camera_speed *= @as(f32, @floatCast(1.0 + scroll.y * 0.1));
-                    camera_speed = std.math.clamp(camera_speed, 0.1, 100.0);
+                    const dy: f32 = @floatCast(input.scrollDelta().y);
+                    if (dy != 0.0) {
+                        const gain = if (@abs(dy) >= 1.0) wheel_speed_gain else touchpad_speed_gain;
+                        camera_speed *= std.math.pow(f32, gain, dy / wheel_notch);
+                        camera_speed = std.math.clamp(camera_speed, 0.1, 100.0);
+                    }
                 }
 
                 const dt: f32 = @floatCast(timer.frame_dt);
@@ -684,16 +718,25 @@ pub fn main(init: std.process.Init) !void {
 
             try ctx.transport.interface().drain();
             try asset_system.tick(.from(&ctx));
-            try scene_gpu.tick(.from(&ctx));
+            try scene_gpu.tick(.from(&ctx)); // FIX: ensure that the joint matrices are uploaded before each frame is submitted, currently just uses the most up to date matrices which can result in out of bounds access (when an instance is added, but joint matrices haven't yet been uploaded) also results in delayed animation
 
             const frame = ctx.frames[ctx.current_frame];
             const rt = ctx.renderTarget();
             const dt = ctx.depthTarget();
 
-            // const anim_time = if (anims[1].duration > 0)
-            //     @mod(@as(f32, @floatCast(base.zglfw.getTime())), anims[1].duration)
-            // else
-            //     0;
+            const anim_time = if (paladin_anims[1].duration > 0)
+                @mod(@as(f32, @floatCast(base.zglfw.getTime())), paladin_anims[1].duration)
+            else
+                0;
+            {
+                const pose = try n1_scene.pose_pool.editPose(paladin_poseid);
+                defer n1_scene.pose_pool.finalize(paladin_poseid, &asset_system.skeleton_reg);
+
+                try paladin_anims[1].sample(asset_system.skeleton_reg.getSkeleton(pose.skeleton), anim_time, pose.local);
+            }
+            try runtime.animator.animate(n1_scene.prepareForAnimation());
+            try n1_scene.collectIntoGPUBuffers(.from(&ctx), ctx.current_frame, &scene_gpu);
+
             // {
             //     const buf = &joint_matrices_bufs[ctx.current_frame];
             //     const mats: []zm.Mat = @as([*]zm.Mat, @ptrCast(@alignCast(buf.mapped.?)))[0..skin.skeleton_node_indices.len];
@@ -918,7 +961,7 @@ pub fn main(init: std.process.Init) !void {
                 .pc_buf = &cull_pc_buf,
             });
 
-            const joint_matrices = scene_gpu.jointMatrices();
+            const joint_matrices = scene_gpu.jointMatrices(.from(&ctx));
             const joints_ref = try rg.addBuffer(.{
                 .buffer = joint_matrices,
                 .offset = 0,

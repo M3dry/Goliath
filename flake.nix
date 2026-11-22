@@ -31,12 +31,12 @@
               shader-slang
               shaderc
 
-              xorg.libX11.dev
-              xorg.libXrandr.dev
-              xorg.libXcursor.dev
-              xorg.libXinerama.dev
-              xorg.libXi.dev
-              xorg.libXext.dev
+              libX11.dev
+              libXrandr.dev
+              libXcursor.dev
+              libXinerama.dev
+              libXi.dev
+              libXext.dev
               wayland
               wayland-scanner
               libdecor
@@ -51,7 +51,7 @@
             export CXX=clang++
             export VK_HEADERS_XML="${pkgs.vulkan-headers}/share/vulkan/registry/vk.xml"
 
-            export LD_LIBRARY_PATH="${pkgs.lib.makeLibraryPath [pkgs.vulkan-loader pkgs.xorg.libX11 pkgs.xorg.libXrandr pkgs.xorg.libXcursor pkgs.xorg.libXinerama pkgs.xorg.libXi pkgs.xorg.libXext pkgs.wayland pkgs.libxkbcommon pkgs.libdecor]}"
+            export LD_LIBRARY_PATH="${pkgs.lib.makeLibraryPath [pkgs.vulkan-loader pkgs.libX11 pkgs.libXrandr pkgs.libXcursor pkgs.libXinerama pkgs.libXi pkgs.libXext pkgs.wayland pkgs.libxkbcommon pkgs.libdecor]}"
           '';
         };
       }

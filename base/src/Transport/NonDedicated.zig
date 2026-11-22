@@ -11,7 +11,7 @@ const RingBuffer = @import("../util.zig").RingBuffer;
 
 const Self = @This();
 const Allocator = std.mem.Allocator;
-const BackendCtx = root.Ctx.Query(&.{ .device, .vma_allocator, .graphics_family, .transport_family, .graphics_queue, .graphics_submit_lock, .io, .dedicated_transport });
+const BackendCtx = root.Ctx.Query(&.{ .device, .vma_allocator, .graphics_family, .transport_family, .graphics_queue, .device_queue_lock, .io, .dedicated_transport });
 
 const initial_staging_size: u64 = 8 * 1024 * 1024;
 const slot_count = 2;
@@ -72,6 +72,7 @@ const Slot = struct {
 const vtable: Interface.VTable = .{
     .init = init,
     .deinit = deinit,
+    .stop_worker = stopWorker,
     .upload_buffer = uploadBuffer,
     .upload_image = uploadImage,
     .begin_group = beginGroup,
@@ -194,14 +195,21 @@ fn init(interface: *Interface, ctx: *root.Ctx, alloc: Allocator) Interface.InitE
     zprobe.event(.info, "non dedicated transport initialized", .{ .slot_count = slot_count, .staging_size = initial_staging_size });
 }
 
-fn deinit(interface: *Interface) void {
+fn stopWorker(interface: *Interface) void {
     const self = fromInterface(interface);
     self.queue_mutex.lockUncancelable(self.ctx.view.io);
     self.stop_worker = true;
     self.queue_condition.broadcast(self.ctx.view.io);
+    const worker = self.worker;
+    self.worker = null;
     self.queue_mutex.unlock(self.ctx.view.io);
 
-    if (self.worker) |worker| worker.join();
+    if (worker) |thread| thread.join();
+}
+
+fn deinit(interface: *Interface) void {
+    const self = fromInterface(interface);
+    stopWorker(interface);
     for (&self.slots) |*slot| {
         if (slot.submitted) _ = self.ctx.view.device.waitForFences(&.{slot.fence}, .true, std.math.maxInt(u64)) catch {};
     }
@@ -827,8 +835,8 @@ fn drain(interface: *Interface) Interface.DrainError!void {
 
         try self.ctx.view.device.resetFences(&.{slot.fence});
 
-        self.ctx.view.graphics_submit_lock.lockUncancelable(self.ctx.view.io);
-        defer self.ctx.view.graphics_submit_lock.unlock(self.ctx.view.io);
+        self.ctx.view.device_queue_lock.lockUncancelable(self.ctx.view.io);
+        defer self.ctx.view.device_queue_lock.unlock(self.ctx.view.io);
 
         try self.ctx.view.device.queueSubmit2(self.ctx.view.graphics_queue, (&vk.SubmitInfo2{
             .command_buffer_info_count = 1,
