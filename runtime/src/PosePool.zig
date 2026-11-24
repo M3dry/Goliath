@@ -43,6 +43,7 @@ pub const SkeletonPool = struct {
 
     generations: std.ArrayList(u8) = .empty,
     ref_counts: std.ArrayList(u32) = .empty,
+    attachments_count: std.ArrayList(u32) = .empty,
     free_slots: std.ArrayList(u32) = .empty,
 
     pub const uninitialized: SkeletonPool = .{
@@ -62,6 +63,7 @@ pub const SkeletonPool = struct {
 
         self.generations.deinit(alloc);
         self.ref_counts.deinit(alloc);
+        self.attachments_count.deinit(alloc);
         self.free_slots.deinit(alloc);
     }
 
@@ -79,6 +81,7 @@ pub const SkeletonPool = struct {
             try self.model.ensureUnusedCapacity(alloc, self.joint_count);
             try self.revisions.ensureUnusedCapacity(alloc, 1);
             try self.generations.ensureUnusedCapacity(alloc, 1);
+            try self.attachments_count.ensureUnusedCapacity(alloc, 1);
             try self.ref_counts.ensureUnusedCapacity(alloc, 1);
 
             _ = self.local.addManyAsSliceAssumeCapacity(self.joint_count);
@@ -86,6 +89,7 @@ pub const SkeletonPool = struct {
 
             self.revisions.appendAssumeCapacity(0);
             self.generations.appendAssumeCapacity(0);
+            self.attachments_count.appendAssumeCapacity(0);
             self.ref_counts.appendAssumeCapacity(0);
 
             return .{
@@ -110,12 +114,31 @@ pub const SkeletonPool = struct {
         }
     }
 
+    pub fn getAttachmentCount(self: *SkeletonPool, id: StableId) !u32 {
+        try self.checkId(id);
+
+        return self.attachments_count.items[id.slot];
+    }
+
+    pub fn addAttachment(self: *SkeletonPool, id: StableId) !void {
+        try self.checkId(id);
+
+        self.attachments_count.items[id.slot] += 1;
+    }
+
+    pub fn removeAttachment(self: *SkeletonPool, id: StableId) !void {
+        try self.checkId(id);
+
+        self.attachments_count.items[id.slot] -|= 1;
+    }
+
     fn removePose(self: *SkeletonPool, alloc: Allocator, id: StableId) !void {
         try self.checkId(id);
         try self.free_slots.ensureUnusedCapacity(alloc, 1);
 
         self.revisions.items[id.slot] = 0;
         self.generations.items[id.slot] +%= 1;
+        self.attachments_count.items[id.slot] = 0;
         self.ref_counts.items[id.slot] = 0;
 
         self.free_slots.appendAssumeCapacity(id.slot);
@@ -161,9 +184,12 @@ pub const SkeletonPool = struct {
         _ = try self.checkId(id);
 
         const skeleton = sr.getSkeleton(self.skeleton);
-        std.debug.assert(skeleton.bind_local_transforms.len == self.local.items.len);
+        const ix = self.getIx(id);
+        const local_pose = self.local.items[ix..][0..self.joint_count];
+        const model_pose = self.model.items[ix..][0..self.joint_count];
+        std.debug.assert(skeleton.bind_local_transforms.len == local_pose.len);
 
-        Animation.buildModelPose(skeleton, self.local.items, self.model.items[self.getIx(id)..][0..self.joint_count]) catch unreachable;
+        Animation.buildModelPose(skeleton, local_pose, model_pose) catch unreachable;
 
         self.revisions.items[id.slot] += 1;
     }
@@ -291,10 +317,28 @@ pub fn getRevision(self: *const PosePool, pose: PoseId) !u64 {
     if (self.pools.items.len <= pose.skeleton) return error.NoSkeletonPool;
 
     const pool = &self.pools.items[pose.skeleton];
-    return pool.getRevision(.{
-        .gen = pose.gen,
-        .slot = pose.slot
-    });
+    return pool.getRevision(.{ .gen = pose.gen, .slot = pose.slot });
+}
+
+pub fn getAttachmentCount(self: *const PosePool, pose: PoseId) !u32 {
+    if (self.pools.items.len <= pose.skeleton) return error.NoSkeletonPool;
+
+    const pool = &self.pools.items[pose.skeleton];
+    return pool.getAttachmentCount(.{ .gen = pose.gen, .slot = pose.slot });
+}
+
+pub fn addAttachment(self: *const PosePool, pose: PoseId) !void {
+    if (self.pools.items.len <= pose.skeleton) return error.NoSkeletonPool;
+
+    const pool = &self.pools.items[pose.skeleton];
+    try pool.addAttachment(.{ .gen = pose.gen, .slot = pose.slot });
+}
+
+pub fn removeAttachment(self: *const PosePool, pose: PoseId) !void {
+    if (self.pools.items.len <= pose.skeleton) return error.NoSkeletonPool;
+
+    const pool = &self.pools.items[pose.skeleton];
+    try pool.removeAttachment(.{ .gen = pose.gen, .slot = pose.slot });
 }
 
 pub fn deinit(self: *PosePool, alloc: Allocator) void {
@@ -303,6 +347,33 @@ pub fn deinit(self: *PosePool, alloc: Allocator) void {
     }
 
     self.pools.deinit(alloc);
+}
+
+test "finalizeEdit rebuilds only the selected pose in a multi-pose pool" {
+    const allocator = std.testing.allocator;
+    const bind_local_transforms = [_]TRS{
+        .{ .translation = .{ 0, 0, 0 }, .rotation = .{ 0, 0, 0, 1 }, .scale = .{ 1, 1, 1 } },
+        .{ .translation = .{ 0, 1, 0 }, .rotation = .{ 0, 0, 0, 1 }, .scale = .{ 1, 1, 1 } },
+    };
+    const parents = [_]u32{ std.math.maxInt(u32), 0 };
+
+    var skeleton_registry = AssetSystem.SkeletonRegistry.init();
+    defer skeleton_registry.deinit(allocator);
+    const skeleton_id = try skeleton_registry.new(allocator);
+    skeleton_registry.data.items(.skeleton)[skeleton_id] = .{
+        .bind_local_transforms = @constCast(&bind_local_transforms),
+        .parents = @constCast(&parents),
+    };
+
+    var pool: SkeletonPool = .{ .skeleton = skeleton_id, .joint_count = bind_local_transforms.len };
+    defer pool.deinit(allocator);
+    _ = try pool.newPose(allocator);
+    const second_pose = try pool.newPose(allocator);
+    const pose = try pool.editPose(second_pose);
+    @memcpy(pose.local, &bind_local_transforms);
+
+    try pool.finalizeEdit(&skeleton_registry, second_pose);
+    try std.testing.expectEqual(@as(u64, 1), try pool.getRevision(second_pose));
 }
 
 test {

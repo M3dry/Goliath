@@ -65,7 +65,7 @@ pub fn setAspect(self: *Self, aspect: f32) void {
 }
 
 fn updateProjection(self: *Self) void {
-    var proj = zm.perspectiveFovRhGl(self.fov_y, self.aspect, self.near, self.far);
+    var proj = zm.perspectiveFovRh(self.fov_y, self.aspect, self.near, self.far);
     proj[1] *= zm.f32x4(1, -1, 1, 1);
     self.projection = proj;
 }

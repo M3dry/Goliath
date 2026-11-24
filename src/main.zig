@@ -487,14 +487,15 @@ pub fn main(init: std.process.Init) !void {
     } });
     n1.setScale(.{ 0.005, 0.005, 0.005 });
     n1.setRotation(zm.quatFromMat(zm.rotationX(std.math.pi / 2.0)));
+    n1.expose(.{ .pose = animated_paladin_group });
 
     const n2 = try ts.addNode();
     n2.setPayload(.{ .model = .{
         .gid = paladin_gid,
     } });
-    // n1.setScale(.{ 0.005, 0.005, 0.005 });
-    n2.setTranslation(.{ 100, 100, 100 });
-    n2.expose(.{ .pose = animated_paladin_group });
+    n2.setScale(.{ 0.05, 0.05, 0.05 });
+    n2.setTranslation(.{ 0, 0, -3 });
+    n2.expose(.{ .node = animated_paladin_group, .pose = animated_paladin_group });
 
     n1.addChild(n2);
 
@@ -520,25 +521,38 @@ pub fn main(init: std.process.Init) !void {
     try n1_scene.addTemplateScene(n1_scene_root, &n1_pb, &asset_system, gpa, ts_nalloc_alloc);
 
     const paladins = n1_pb.exposed_groups.poses(animated_paladin_group);
-    std.debug.assert(paladins.len == 1);
+    const ap_nodes = n1_pb.exposed_groups.nodes(animated_paladin_group);
+    std.debug.assert(paladins.len == 2);
+    std.debug.assert(ap_nodes.len == 1);
+
     const paladin_poseid = paladins[0];
     const paladin_anims = asset_system.skeleton_reg.getAnimations(paladin_poseid.skeleton);
 
-    n1_scene.rebuildDirtyTransforms();
+    {
+        try n1_scene.pose_pool.acquirePose(paladin_poseid);
+        try n1_scene.pose_pool.addAttachment(paladin_poseid);
+        const id = try n1_scene.attachments.addAttachment(gpa, 37, zm.identity(), paladin_poseid, ap_nodes[0]);
+        const node = n1_scene.exposed.getNodeId(ap_nodes[0]).?;
+
+        n1_scene.nodes.items(.node)[node].parent_transform_relation = .{ .attachment = id };
+    }
 
     var scene_gpu: runtime.Scene.GPUBuffers = .{};
     defer scene_gpu.deinit(.from(&ctx));
 
-    {
-        const paladin_pose = try n1_scene.pose_pool.editPose(paladin_poseid);
-        defer n1_scene.pose_pool.finalize(paladin_poseid, &asset_system.skeleton_reg);
+    for (paladins) |pose_id| {
+        const paladin_pose = try n1_scene.editPose(pose_id);
+        defer n1_scene.finalizePose(gpa, &asset_system.skeleton_reg, pose_id);
 
         paladin_pose.resetPose(&asset_system.skeleton_reg);
     }
 
     try runtime.animator.animate(n1_scene.prepareForAnimation());
 
-    try n1_scene.collectIntoGPUBuffers(.from(&ctx), ctx.current_frame, &scene_gpu);
+    try n1_scene.rebuildDirtyTransforms();
+
+    try n1_scene.collectIntoGPUBuffers(.from(&ctx), 0, &scene_gpu);
+    try n1_scene.collectIntoGPUBuffers(.from(&ctx), 1, &scene_gpu);
 
     const pbr_schema_id = asset_system.denseIndex(pbr_schema_gid);
 
@@ -628,7 +642,7 @@ pub fn main(init: std.process.Init) !void {
         zm.f32x4(0, 0, 0, 1),
         std.math.pi / 4.0,
         aspect,
-        0.1,
+        0.01,
         100.0,
     );
 
@@ -718,33 +732,26 @@ pub fn main(init: std.process.Init) !void {
 
             try ctx.transport.interface().drain();
             try asset_system.tick(.from(&ctx));
-            try scene_gpu.tick(.from(&ctx)); // FIX: ensure that the joint matrices are uploaded before each frame is submitted, currently just uses the most up to date matrices which can result in out of bounds access (when an instance is added, but joint matrices haven't yet been uploaded) also results in delayed animation
+            try scene_gpu.tick(.from(&ctx));
 
             const frame = ctx.frames[ctx.current_frame];
             const rt = ctx.renderTarget();
             const dt = ctx.depthTarget();
 
             const anim_time = if (paladin_anims[1].duration > 0)
-                @mod(@as(f32, @floatCast(base.zglfw.getTime())), paladin_anims[1].duration)
+                @mod(@as(f32, @floatCast(base.zglfw.getTime())) / 4.0, paladin_anims[1].duration)
             else
                 0;
-            {
-                const pose = try n1_scene.pose_pool.editPose(paladin_poseid);
-                defer n1_scene.pose_pool.finalize(paladin_poseid, &asset_system.skeleton_reg);
+            for (paladins) |pose_id| {
+                const pose = try n1_scene.editPose(pose_id);
+                defer n1_scene.finalizePose(gpa, &asset_system.skeleton_reg, pose_id);
 
                 try paladin_anims[1].sample(asset_system.skeleton_reg.getSkeleton(pose.skeleton), anim_time, pose.local);
             }
+            try n1_scene.rebuildDirtyTransforms();
+
             try runtime.animator.animate(n1_scene.prepareForAnimation());
             try n1_scene.collectIntoGPUBuffers(.from(&ctx), ctx.current_frame, &scene_gpu);
-
-            // {
-            //     const buf = &joint_matrices_bufs[ctx.current_frame];
-            //     const mats: []zm.Mat = @as([*]zm.Mat, @ptrCast(@alignCast(buf.mapped.?)))[0..skin.skeleton_node_indices.len];
-            //     try anims[1].sample(skeleton, anim_time, paladin_local_pose);
-            //     try runtime.Animation.buildModelPose(skeleton, paladin_local_pose, paladin_model_pose);
-            //     try runtime.Animation.buildSkinPalette(skin, paladin_model_pose, mats);
-            //     if (!buf.coherent) buf.flush(.from(&ctx), 0, buf.size);
-            // }
 
             var rg = base.RenderGraph.init(gpa);
             defer rg.deinit();
@@ -806,7 +813,7 @@ pub fn main(init: std.process.Init) !void {
                 },
             });
 
-            const static_drawlist = scene_gpu.staticDrawlist();
+            const static_drawlist = scene_gpu.staticDrawlist(ctx.current_frame);
             const world_instances_ref = try rg.addBuffer(.{
                 .buffer = static_drawlist,
                 .offset = 0,
@@ -849,7 +856,7 @@ pub fn main(init: std.process.Init) !void {
                 },
             });
 
-            const skinned_drawlist = scene_gpu.skinnedDrawlist();
+            const skinned_drawlist = scene_gpu.skinnedDrawlist(ctx.current_frame);
             const skinned_world_instances_ref = try rg.addBuffer(.{
                 .buffer = skinned_drawlist,
                 .offset = 0,

@@ -138,10 +138,6 @@ const Exposed = struct {
     }
 };
 
-// on dispatch: 1) check if instance is valid,
-//              2) dispatch animation task,
-//              3) check the scene node's children to see if they have an attachment on this pose,
-//                 if yes, then add to the diry ranges - here we might want to wait until after animation and check if the pose changed at the attachment location (in either case we can only update the world transforms after animation is done)
 const AnimatedInstances = struct {
     pub const Id = struct {
         slot: u32,
@@ -237,13 +233,11 @@ const DrawableMeshes = struct {
         draw: StaticWorldInstance,
         sparse_id: u32,
     }) = .empty,
-    static_dirty: bool = false,
 
     skinned_drawlist: std.MultiArrayList(struct {
         draw: SkinnedWorldInstance,
         sparse_id: u32,
     }) = .empty,
-    skinned_dirty: bool = false,
 
     // Each live Id points to an entry in one of the two dense draw lists.
     sparse: std.ArrayList(SparseEntry) = .empty,
@@ -270,7 +264,6 @@ const DrawableMeshes = struct {
             self.sparse.appendAssumeCapacity(.{ .dense = dense, .kind = .static });
         }
 
-        self.static_dirty = true;
         return .{ .sparse = sparse_id };
     }
 
@@ -296,7 +289,6 @@ const DrawableMeshes = struct {
             self.sparse.appendAssumeCapacity(.{ .dense = dense, .kind = .skinned });
         }
 
-        self.skinned_dirty = true;
         return .{ .sparse = sparse_id };
     }
 
@@ -315,11 +307,9 @@ const DrawableMeshes = struct {
 
         switch (entry.kind) {
             .static => {
-                self.static_dirty = true;
                 self.static_drawlist.slice().items(.draw)[entry.dense].world_transform = @bitCast(world_transform);
             },
             .skinned => {
-                self.skinned_dirty = true;
                 self.skinned_drawlist.slice().items(.draw)[entry.dense].world_transform = @bitCast(world_transform);
             },
         }
@@ -340,8 +330,6 @@ const DrawableMeshes = struct {
                 if (entry.dense != last) {
                     self.sparse.items[moved_sparse_id].dense = entry.dense;
                 }
-
-                self.static_dirty = true;
             },
             .skinned => {
                 const last: u32 = @intCast(self.skinned_drawlist.len - 1);
@@ -351,8 +339,6 @@ const DrawableMeshes = struct {
                 if (entry.dense != last) {
                     self.sparse.items[moved_sparse_id].dense = entry.dense;
                 }
-
-                self.skinned_dirty = true;
             },
         }
         self.sparse.items[id.sparse].dense = std.math.maxInt(u32);
@@ -575,12 +561,7 @@ pub const GPUBuffers = struct {
     joints: [2]base.Buffer = .{ .empty, .empty },
 
     static_drawlist: [2]base.Buffer = .{ .empty, .empty },
-    staging_static_drawlist_ix: u32 = 0,
-    staging_static_drawlist_ticket: base.Transport.GroupTicket = .none,
-
     skinned_drawlist: [2]base.Buffer = .{ .empty, .empty },
-    staging_skinned_drawlist_ix: u32 = 0,
-    staging_skinned_drawlist_ticket: base.Transport.GroupTicket = .none,
 
     point_lights: [2]base.Buffer = .{ .empty, .empty },
     staging_point_lights_ix: u32 = 0,
@@ -594,22 +575,7 @@ pub const GPUBuffers = struct {
     staging_directional_lights_ix: u32 = 0,
     staging_directional_lights_ticket: base.Transport.GroupTicket = .none,
 
-    pub fn tick(self: *GPUBuffers, ctx: base.Ctx.Query(&.{ .transport })) !void {
-        // if (try ctx.view.transport.isGroupReady(self.staging_joints_ticket)) {
-        //     self.staging_joints_ix = (self.staging_joints_ix + 1) % 2;
-        //     self.staging_joints_ticket = .none;
-        // }
-
-        if (try ctx.view.transport.isGroupReady(self.staging_static_drawlist_ticket)) {
-            self.staging_static_drawlist_ix = (self.staging_static_drawlist_ix + 1) % 2;
-            self.staging_static_drawlist_ticket = .none;
-        }
-
-        if (try ctx.view.transport.isGroupReady(self.staging_skinned_drawlist_ticket)) {
-            self.staging_skinned_drawlist_ix = (self.staging_skinned_drawlist_ix + 1) % 2;
-            self.staging_skinned_drawlist_ticket = .none;
-        }
-
+    pub fn tick(self: *GPUBuffers, ctx: base.Ctx.Query(&.{.transport})) !void {
         if (try ctx.view.transport.isGroupReady(self.staging_point_lights_ticket)) {
             self.staging_point_lights_ix = (self.staging_point_lights_ix + 1) % 2;
             self.staging_point_lights_ticket = .none;
@@ -626,16 +592,16 @@ pub const GPUBuffers = struct {
         }
     }
 
-    pub fn jointMatrices(self: *GPUBuffers, ctx: base.Ctx.Query(&.{ .current_frame })) base.Buffer {
+    pub fn jointMatrices(self: *GPUBuffers, ctx: base.Ctx.Query(&.{.current_frame})) base.Buffer {
         return self.joints[ctx.view.current_frame];
     }
 
-    pub fn staticDrawlist(self: *GPUBuffers) base.Buffer {
-        return self.static_drawlist[(self.staging_static_drawlist_ix + 1) % 2];
+    pub fn staticDrawlist(self: *GPUBuffers, current_frame: u32) base.Buffer {
+        return self.static_drawlist[current_frame];
     }
 
-    pub fn skinnedDrawlist(self: *GPUBuffers) base.Buffer {
-        return self.skinned_drawlist[(self.staging_skinned_drawlist_ix + 1) % 2];
+    pub fn skinnedDrawlist(self: *GPUBuffers, current_frame: u32) base.Buffer {
+        return self.skinned_drawlist[current_frame];
     }
 
     pub fn pointLights(self: *GPUBuffers) base.Buffer {
@@ -651,47 +617,54 @@ pub const GPUBuffers = struct {
     }
 
     pub fn updateJoints(self: *GPUBuffers, ctx: base.Ctx.Query(&.{ .transport, .destroy_queue, .device, .vma_allocator, .graphics_family, .transport_family }), current_frame: u32, joints: []Mat) !void {
-        const buf = &self.joints[current_frame];
-        if (buf.size < joints.len * @sizeOf(Mat)) {
-            buf.deinit(.from(ctx));
-
-            buf.* = try .init(.from(ctx), .graphics, "scene joints", joints.len * @sizeOf(Mat), .{  .transfer_dst_bit = true, .storage_buffer_bit = true }, .cpu_to_gpu_staging);
-        }
-        if (buf.mapped) |mapped| {
-            @memcpy(mapped[0..@sizeOf(Mat) * joints.len], std.mem.sliceAsBytes(joints));
-        } else {
-            base.zprobe.event(.err, "scene joints buffer not mapped", .{
-                .current_frame = current_frame,
-                .joints_len = joints.len,
-                .buf_addr = buf.address,
-            });
-            return;
-        }
-
-        if (!buf.coherent) buf.flush(.from(ctx), 0, buf.size);
+        try GPUBuffers.genericUpdateDynamic(Mat, .from(ctx), current_frame, &self.joints, joints, "scene_joints");
     }
 
-    pub fn updateStaticDrawlist(self: *GPUBuffers, ctx: base.Ctx.Query(&.{ .transport, .destroy_queue, .device, .vma_allocator, .graphics_family, .transport_family }), drawlist: []StaticWorldInstance) !void {
-        try GPUBuffers.genericUpdate(StaticWorldInstance, .from(ctx), .{ .compute_shader_bit = true }, &self.static_drawlist, &self.staging_static_drawlist_ix, &self.staging_static_drawlist_ticket, drawlist, "static_drawlist");
+    pub fn updateStaticDrawlist(self: *GPUBuffers, ctx: base.Ctx.Query(&.{ .transport, .destroy_queue, .device, .vma_allocator, .graphics_family, .transport_family }), current_frame: u32, drawlist: []StaticWorldInstance) !void {
+        try GPUBuffers.genericUpdateDynamic(StaticWorldInstance, .from(ctx), current_frame, &self.static_drawlist, drawlist, "static_drawlist");
     }
 
-    pub fn updateSkinnedDrawlist(self: *GPUBuffers, ctx: base.Ctx.Query(&.{ .transport, .destroy_queue, .device, .vma_allocator, .graphics_family, .transport_family }), drawlist: []SkinnedWorldInstance) !void {
-        try GPUBuffers.genericUpdate(SkinnedWorldInstance, .from(ctx), .{ .compute_shader_bit = true }, &self.skinned_drawlist, &self.staging_skinned_drawlist_ix, &self.staging_skinned_drawlist_ticket, drawlist, "skinned_drawlist");
+    pub fn updateSkinnedDrawlist(self: *GPUBuffers, ctx: base.Ctx.Query(&.{ .transport, .destroy_queue, .device, .vma_allocator, .graphics_family, .transport_family }), current_frame: u32, drawlist: []SkinnedWorldInstance) !void {
+        try GPUBuffers.genericUpdateDynamic(SkinnedWorldInstance, .from(ctx), current_frame, &self.skinned_drawlist, drawlist, "skinned_drawlist");
     }
 
     pub fn updatePointLights(self: *GPUBuffers, ctx: base.Ctx.Query(&.{ .transport, .destroy_queue, .device, .vma_allocator, .graphics_family, .transport_family }), lights: []Lights.PointLight) !void {
-        try GPUBuffers.genericUpdate(Lights.PointLight, .from(ctx), .{ .compute_shader_bit = true }, &self.point_lights, &self.staging_point_lights_ix, &self.staging_point_lights_ticket, lights, "point_lights");
+        try GPUBuffers.genericUpdateGpuOnly(Lights.PointLight, .from(ctx), .{ .compute_shader_bit = true }, &self.point_lights, &self.staging_point_lights_ix, &self.staging_point_lights_ticket, lights, "point_lights");
     }
 
     pub fn updateSpotLights(self: *GPUBuffers, ctx: base.Ctx.Query(&.{ .transport, .destroy_queue, .device, .vma_allocator, .graphics_family, .transport_family }), lights: []Lights.SpotLight) !void {
-        try GPUBuffers.genericUpdate(Lights.SpotLight, .from(ctx), .{ .compute_shader_bit = true }, &self.spot_lights, &self.staging_spot_lights_ix, &self.staging_spot_lights_ticket, lights, "spot_lights");
+        try GPUBuffers.genericUpdateGpuOnly(Lights.SpotLight, .from(ctx), .{ .compute_shader_bit = true }, &self.spot_lights, &self.staging_spot_lights_ix, &self.staging_spot_lights_ticket, lights, "spot_lights");
     }
 
     pub fn updateDirectionalLights(self: *GPUBuffers, ctx: base.Ctx.Query(&.{ .transport, .destroy_queue, .device, .vma_allocator, .graphics_family, .transport_family }), lights: []Lights.DirectionalLight) !void {
-        try GPUBuffers.genericUpdate(Lights.DirectionalLight, .from(ctx), .{ .compute_shader_bit = true }, &self.directional_lights, &self.staging_directional_lights_ix, &self.staging_directional_lights_ticket, lights, "directional_lights");
+        try GPUBuffers.genericUpdateGpuOnly(Lights.DirectionalLight, .from(ctx), .{ .compute_shader_bit = true }, &self.directional_lights, &self.staging_directional_lights_ix, &self.staging_directional_lights_ticket, lights, "directional_lights");
     }
 
-    fn genericUpdate(comptime T: type, ctx: base.Ctx.Query(&.{ .transport, .destroy_queue, .device, .vma_allocator, .graphics_family, .transport_family }), pipeline_stages: base.vk.PipelineStageFlags2, buffers: *[2]base.Buffer, staging_ix: *u32, ticket: *base.Transport.GroupTicket, data: []T, comptime buf_name: [:0]const u8) !void {
+    fn genericUpdateDynamic(comptime T: type, ctx: base.Ctx.Query(&.{ .transport, .destroy_queue, .device, .vma_allocator, .graphics_family, .transport_family }), current_frame: u32, buffers: *[2]base.Buffer, data: []const T, comptime buf_name: [:0]const u8) !void {
+        const bytes = std.mem.sliceAsBytes(data);
+        if (bytes.len == 0) return;
+
+        const buf = &buffers[current_frame];
+        if (buf.size < bytes.len) {
+            buf.deinit(.from(ctx));
+            buf.* = try .init(.from(ctx), .graphics, buf_name, bytes.len, .{ .storage_buffer_bit = true }, .cpu_to_gpu_dynamic);
+        }
+
+        const mapped = buf.mapped orelse {
+            base.zprobe.event(.err, "scene dynamic buffer not mapped", .{
+                .buffer_name = buf_name,
+                .current_frame = current_frame,
+                .data_bytes = bytes.len,
+                .buf_addr = buf.address,
+            });
+            return error.BufferNotMapped;
+        };
+
+        @memcpy(mapped[0..bytes.len], bytes);
+        if (!buf.coherent) buf.flush(.from(ctx), 0, bytes.len);
+    }
+
+    fn genericUpdateGpuOnly(comptime T: type, ctx: base.Ctx.Query(&.{ .transport, .destroy_queue, .device, .vma_allocator, .graphics_family, .transport_family }), pipeline_stages: base.vk.PipelineStageFlags2, buffers: *[2]base.Buffer, staging_ix: *u32, ticket: *base.Transport.GroupTicket, data: []T, comptime buf_name: [:0]const u8) !void {
         if (try ctx.view.transport.isGroupReady(ticket.*)) {
             staging_ix.* = (staging_ix.* + 1) % 2;
         }
@@ -717,10 +690,8 @@ pub const GPUBuffers = struct {
         // ctx.view.transport.unqueueGroup(self.staging_joints_ticket, true);
         for (0..self.joints.len) |i| self.joints[i].deinit(.from(ctx));
 
-        ctx.view.transport.unqueueGroup(self.staging_static_drawlist_ticket, true);
         for (0..self.static_drawlist.len) |i| self.static_drawlist[i].deinit(.from(ctx));
 
-        ctx.view.transport.unqueueGroup(self.staging_skinned_drawlist_ticket, true);
         for (0..self.skinned_drawlist.len) |i| self.skinned_drawlist[i].deinit(.from(ctx));
 
         ctx.view.transport.unqueueGroup(self.staging_point_lights_ticket, true);
@@ -736,7 +707,73 @@ pub const GPUBuffers = struct {
     }
 };
 
-const Attachments = struct {};
+const Attachments = struct {
+    pub const Id = struct {
+        slot: u32,
+    };
+
+    const Attachment = struct {
+        joint_ix: u32 = std.math.maxInt(u32),
+        transform: Mat,
+        pose: PosePool.PoseId,
+        node: Exposed.Id,
+    };
+
+    attachments: std.MultiArrayList(Attachment) = .empty,
+    free_attachments: std.ArrayList(u32) = .empty,
+
+    /// caller responsible for 1) acquiring the pose in the pose pool, 2) increment the attachment count of the pose in the pose pool
+    pub fn addAttachment(self: *Attachments, alloc: Allocator, joint_ix: u32, transform: Mat, pose: PosePool.PoseId, node: Exposed.Id) !Id {
+        const reuse_instance = self.free_attachments.items.len != 0;
+        if (!reuse_instance) try self.attachments.ensureUnusedCapacity(alloc, 1);
+
+        const slot: u32 = if (reuse_instance) self.free_attachments.pop().? else @intCast(self.attachments.addOneAssumeCapacity());
+
+        self.attachments.set(slot, .{
+            .joint_ix = joint_ix,
+            .transform = transform,
+            .pose = pose,
+            .node = node,
+        });
+
+        return .{
+            .slot = slot,
+        };
+    }
+
+    /// caller responsible for 1) decrementing the attachment count of the pose, 2) releasing the pose from the pose pool, 3) unexposing the node
+    pub fn removeAttachment(self: *Attachments, alloc: Allocator, id: Id) !struct { PosePool.PoseId, Exposed.Id } {
+        const attch = self.attachments.get(id.slot);
+
+        try self.free_attachments.ensureUnusedCapacity(alloc, 1);
+
+        self.attachments.set(id.slot, .{});
+        self.free_attachments.appendAssumeCapacity(id.slot);
+
+        return .{ attch.pose, attch.node };
+    }
+
+    pub inline fn isInvalid(self: *Attachments, id: Id) bool {
+        return self.getJointIx(id) == std.math.maxInt(u32);
+    }
+
+    pub inline fn getJointIx(self: *const Attachments, id: Id) !u32 {
+        return self.attachments.items(.joint_ix)[id.slot];
+    }
+
+    pub inline fn getTransform(self: *const Attachments, id: Id) !Mat {
+        return self.attachments.items(.transform)[id.slot];
+    }
+
+    pub inline fn getPoseId(self: *const Attachments, id: Id) !PosePool.PoseId {
+        return self.attachments.items(.pose)[id.slot];
+    }
+
+    pub fn deinit(self: *Attachments, alloc: Allocator) void {
+        self.attachments.deinit(alloc);
+        self.free_attachments.deinit(alloc);
+    }
+};
 
 pub const NodeDebug = struct {
     node_name: []const u8,
@@ -771,7 +808,7 @@ pub const Node = struct {
 
     parent_transform_relation: union(enum) {
         inherit_transform,
-        attachment: u32, // points into `attachments`, still inherits the parent's transform (makes it easier to do dirty tracking, and most of the time what is wanted, otherwise node should be placed as the child of the root)
+        attachment: Attachments.Id, // points into `attachments`, still inherits the parent's transform, but the actual attachment can be on a different pose than parent (i.e. parent doesn't even need to have a pose)
     },
 
     local_transform: Mat, // will get stored as TRS in the asset, for runtime we can convert to 4x4 at load once
@@ -842,6 +879,7 @@ pub fn deinit(self: *Scene, alloc: Allocator) void {
     self.animated_instances.deinit(alloc);
     self.drawable_meshes.deinit(alloc);
     self.lights.deinit(alloc);
+    self.attachments.deinit(alloc);
 
     if (debug_enabled) self.nodes_debug.deinit(alloc);
     self.nodes.deinit(alloc);
@@ -859,7 +897,7 @@ pub fn deinit(self: *Scene, alloc: Allocator) void {
     self.exposed = .{};
 }
 
-pub fn rebuildDirtyTransforms(self: *Scene) void {
+pub fn rebuildDirtyTransforms(self: *Scene) !void {
     const nodes = self.nodes.items(.node);
     const world_transforms = self.nodes.items(.world_transform);
     while (self.dirty_transforms.ranges.pop()) |range| {
@@ -869,10 +907,12 @@ pub fn rebuildDirtyTransforms(self: *Scene) void {
                 world_transforms[ix] = node.local_transform;
             } else {
                 switch (node.parent_transform_relation) {
-                    .attachment => |att| {
-                        _ = att;
-                        // TODO:
-                        unreachable;
+                    .attachment => |attch_id| {
+                        const pose_id = try self.attachments.getPoseId(attch_id);
+                        const pose_models = try self.pose_pool.getModelPose(pose_id);
+                        const joint_transform = pose_models[try self.attachments.getJointIx(attch_id)];
+
+                        world_transforms[ix] = base.zmath.mul(node.local_transform, base.zmath.mul(joint_transform, world_transforms[node.parent]));
                     },
                     .inherit_transform => {
                         world_transforms[ix] = base.zmath.mul(node.local_transform, world_transforms[node.parent]);
@@ -896,7 +936,7 @@ pub fn rebuildDirtyTransforms(self: *Scene) void {
 
 pub fn prepareForAnimation(self: *Scene) AnimatorParams {
     const slice = self.animated_instances.instances.slice();
-    self.animated_instances.dirty = true; // TODO: possibly better dirty tracking? so we aren't reuploading the whole buffer
+
     return .{
         .pose_pool = &self.pose_pool,
 
@@ -910,20 +950,11 @@ pub fn prepareForAnimation(self: *Scene) AnimatorParams {
 }
 
 pub fn collectIntoGPUBuffers(self: *Scene, ctx: base.Ctx.Query(&.{ .transport, .destroy_queue, .device, .vma_allocator, .graphics_family, .transport_family }), current_frame: u32, gpu_buffers: *GPUBuffers) !void {
-    if (self.animated_instances.dirty) {
-        self.animated_instances.dirty = false;
-        try gpu_buffers.updateJoints(.from(ctx), current_frame, self.animated_instances.joints.items);
-    }
+    // could dirty track, but then need to do for each frame in flight
+    try gpu_buffers.updateJoints(.from(ctx), current_frame, self.animated_instances.joints.items);
 
-    if (self.drawable_meshes.static_dirty) {
-        self.drawable_meshes.static_dirty = false;
-        try gpu_buffers.updateStaticDrawlist(.from(ctx), self.drawable_meshes.static_drawlist.items(.draw));
-    }
-
-    if (self.drawable_meshes.skinned_dirty) {
-        try gpu_buffers.updateSkinnedDrawlist(.from(ctx), self.drawable_meshes.skinned_drawlist.items(.draw));
-        self.drawable_meshes.skinned_dirty = false;
-    }
+    try gpu_buffers.updateStaticDrawlist(.from(ctx), current_frame, self.drawable_meshes.static_drawlist.items(.draw));
+    try gpu_buffers.updateSkinnedDrawlist(.from(ctx), current_frame, self.drawable_meshes.skinned_drawlist.items(.draw));
 
     if (self.lights.point_dirty) {
         try gpu_buffers.updatePointLights(.from(ctx), self.lights.point_lights.items(.light));
@@ -1366,6 +1397,41 @@ pub fn removeTree(self: *Scene, alloc: Allocator, cmd_buf: *AssetSystem.CommandB
     });
 
     try self.dirty_transforms.update(alloc, removed_end, removed, true);
+}
+
+pub fn editPose(self: *Scene, pose_id: PosePool.PoseId) !PosePool.Pose {
+    return self.pose_pool.editPose(pose_id);
+}
+
+pub fn finalizePose(self: *Scene, alloc: Allocator, sr: *const AssetSystem.SkeletonRegistry, pose_id: PosePool.PoseId) void {
+    self.pose_pool.finalize(pose_id, sr);
+
+    // NOTE: idea is that the number of attachments is gonna be quite low so a linear scan over them for the poses that have an attachment is cheap enough, while still early exiting for poses with no attachments
+    var attachment_count = self.pose_pool.getAttachmentCount(pose_id) catch {
+        base.zprobe.event(.err, "Couldn't get the attachment count for a pose", .{});
+        return;
+    };
+    if (attachment_count == 0) return;
+
+    const slice = self.attachments.attachments.slice();
+    for (slice.items(.pose), 0..) |p, i| {
+        if (p != pose_id or attachment_count == 0) continue;
+
+        const node = slice.items(.node)[i];
+        const node_ix = self.exposed.getNodeId(node) orelse {
+            base.zprobe.event(.err, "Attachment exposed node doesn't exist", .{});
+            return;
+        };
+
+        self.dirty_transforms.add(alloc, .{
+            .start = node_ix,
+            .end = node_ix + self.nodes.items(.node)[node_ix].subtree_size + 1,
+        }) catch {
+            base.zprobe.event(.err, "Couldn't add range to dirty transforms in scene", .{});
+        };
+
+        attachment_count -= 1;
+    }
 }
 
 pub fn requestAllMeshDeps(self: *const Scene, cmd_buf: *AssetSystem.CommandBuffer, range: Range) !void {

@@ -38,12 +38,20 @@ bool frustum_test(float4x4 vp, float4x4 model, float3 bmin, float3 bmax) {
         float3(bmax.x, bmax.y, bmax.z)
     };
 
-    for (int plane = 0; plane < 4; plane++) {
+    // Vulkan clip space is -w <= x,y <= w and 0 <= z <= w.
+    for (int plane = 0; plane < 6; plane++) {
         int out_count = 0;
         for (int c = 0; c < 8; c++) {
             float4 world = mul(model, float4(corners[c], 1.0));
             float4 clip = mul(vp, world);
-            if (clip[plane] < -clip.w) out_count++;
+            bool outside = false;
+            if (plane == 0) outside = clip.x < -clip.w;
+            else if (plane == 1) outside = clip.x > clip.w;
+            else if (plane == 2) outside = clip.y < -clip.w;
+            else if (plane == 3) outside = clip.y > clip.w;
+            else if (plane == 4) outside = clip.z < 0.0;
+            else outside = clip.z > clip.w;
+            if (outside) out_count++;
         }
         if (out_count == 8) return false;
     }
