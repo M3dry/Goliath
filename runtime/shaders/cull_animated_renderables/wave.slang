@@ -1,16 +1,11 @@
 import data;
 
-struct SkinnedWorldInstance {
-    uint mesh_desc_ix;
-    uint joint_offset;
-    float4x4 transform;
-};
-
 struct PC {
     float4x4 vp;
     SkinnedWorldInstance* world_instances;
     MeshDesc* mesh_descs;
     LODEntry* lod_entries;
+    AABB* volumes;
     RenderableBuffer* renderables;
     SkinnedDrawCmdBuffer* draw_cmds;
     SkinningArena* arena;
@@ -78,11 +73,13 @@ void compute(uint3 tid : SV_DispatchThreadID) {
     if (tid.x >= pc.instance_count) return;
 
     SkinnedWorldInstance inst = pc.world_instances[tid.x];
-    MeshDesc md = pc.mesh_descs[inst.mesh_desc_ix];
+    if (!skinnedInstanceReady(inst)) return;
 
-    if (!frustum_test(pc.vp, inst.transform, md.min, md.max)) return;
+    MeshDesc md = pc.mesh_descs[skinnedInstanceMeshDesc(inst)];
 
-    float3 center = mul(inst.transform, float4(0.5 * (md.min + md.max), 1.0)).xyz;
+    if (inst.volumes_offset != 0xFFFFFFFF && !frustum_test(pc.vp, inst.transform, md.aabb.min, md.aabb.max)) return;
+
+    float3 center = mul(inst.transform, float4(0.5 * (md.aabb.min + md.aabb.max), 1.0)).xyz;
     float dist = length(center - pc.camera_pos);
     float ppf = 2.0 * tan(pc.fov_y * 0.5) / pc.screen_height;
 

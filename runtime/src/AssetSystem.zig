@@ -472,6 +472,7 @@ pub fn tick(self: *AssetSystem, ctx: base.Ctx.Query(&.{ .device, .transport, .vm
     try self.material_reg.tick(.from(ctx));
     try self.texture_reg.tick(.from(ctx));
     try self.mesh_reg.tick(.from(ctx));
+    try self.model_reg.tick(.from(ctx));
 }
 
 pub const GidError = error{

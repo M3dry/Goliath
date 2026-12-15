@@ -41,8 +41,7 @@ free: std.ArrayList(u32) = .empty,
 
 pub const MeshDescBlob = struct {
     lods: []LodEntryBlob,
-    aabb_min: [3]f32,
-    aabb_max: [3]f32,
+    aabb: [6]f32,
 };
 
 pub const LodEntryBlob = struct {
@@ -115,12 +114,7 @@ pub fn acquire(self: *MeshRegistry, ctx: base.Ctx.Query(&.{.transport}), alloc: 
     mesh_slice.items(.desc)[id] = Mesh.GPUMeshDesc{
         .lod_offset = lod_offset,
         .lod_count = @intCast(mblob.lods.len),
-        .aabb_min_x = mblob.aabb_min[0],
-        .aabb_min_y = mblob.aabb_min[1],
-        .aabb_min_z = mblob.aabb_min[2],
-        .aabb_max_x = mblob.aabb_max[0],
-        .aabb_max_y = mblob.aabb_max[1],
-        .aabb_max_z = mblob.aabb_max[2],
+        .aabb = mblob.aabb,
     };
 
     const lods_slice = self.lods.slice();

@@ -357,6 +357,7 @@ pub fn tick(self: *MaterialRegistry, ctx: base.Ctx.Query(&.{ .device, .vma_alloc
         if (staging_buffer.size < blobs.len) {
             staging_buffer.deinit(.from(ctx));
             staging_buffer.* = try .init(.from(ctx), .graphics, "MaterialRegistry buffer", blobs.len, .{ .transfer_dst_bit = true, .storage_buffer_bit = true }, .gpu_only);
+
             first_use = true;
         }
 

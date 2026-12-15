@@ -10,6 +10,8 @@ pub const layout = @import("layout.zig");
 pub const push_constant = @import("push_constant.zig");
 pub const util = @import("util.zig");
 
+pub const AABB = @import("AABB.zig");
+
 pub const GraphicsCtx = @import("GraphicsCtx.zig");
 pub const Input = @import("Input.zig");
 pub const Imgui = @import("Imgui.zig");

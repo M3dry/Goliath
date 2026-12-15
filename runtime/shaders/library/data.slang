@@ -1,3 +1,8 @@
+public struct AABB {
+    public float3 min;
+    public float3 max;
+};
+
 public struct GeometryBuffer {
     public uint64_t indices;
     public uint stride_indexed_tangents;
@@ -181,8 +186,7 @@ public struct LODEntry {
 public struct MeshDesc {
     public uint lod_offset;
     public uint lod_count;
-    public float3 min;
-    public float3 max;
+    public AABB aabb;
 }
 
 public struct Renderable {
@@ -277,6 +281,29 @@ public struct SkinningArena {
 public struct WorldInstance {
     public uint mesh_desc_ix;
     public float4x4 transform;
+}
+
+public bool instanceReady(WorldInstance inst) {
+    return (inst.mesh_desc_ix & 1) == 1;
+}
+
+public uint instanceMeshDesc(WorldInstance inst) {
+    return inst.mesh_desc_ix >> 1;
+}
+
+public struct SkinnedWorldInstance {
+    public uint mesh_desc_ix;
+    public uint joint_offset;
+    public uint volumes_offset;
+    public float4x4 transform;
+}
+
+public bool skinnedInstanceReady(SkinnedWorldInstance inst) {
+    return (inst.mesh_desc_ix & 1) == 1;
+}
+
+public uint skinnedInstanceMeshDesc(SkinnedWorldInstance inst) {
+    return inst.mesh_desc_ix >> 1;
 }
 
 public struct VisFragment {

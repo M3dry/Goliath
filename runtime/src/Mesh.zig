@@ -12,7 +12,7 @@ pub const GPUMeta = struct {
 
 gpu_meta: ?GPUMeta, // null => mesh not loaded on the GPU in any way
 lods: []Lod,
-aabb: base.util.AABB,
+aabb: base.AABB,
 
 pub fn init(alloc: Allocator, source: []const u8) !Mesh {
     var reader = std.Io.Reader.fixed(source);
@@ -67,10 +67,7 @@ pub fn init(alloc: Allocator, source: []const u8) !Mesh {
     return .{
         .gpu_meta = null,
         .lods = lods,
-        .aabb = .{
-            .min = .{ hdr.aabb_min_x, hdr.aabb_min_y, hdr.aabb_min_z, 1 },
-            .max = .{ hdr.aabb_max_x, hdr.aabb_max_y, hdr.aabb_max_z, 1 },
-        },
+        .aabb = .initFromStable(hdr.aabb),
     };
 }
 
@@ -79,12 +76,7 @@ pub fn writeHeader(self: *const Mesh, w: *std.Io.Writer, geometry_offsets: []con
         .magic = .{ 'G', 'M', 'S', 'H' },
         .version = 0,
         .lod_count = @intCast(self.lods.len),
-        .aabb_min_x = self.aabb.min[0],
-        .aabb_min_y = self.aabb.min[1],
-        .aabb_min_z = self.aabb.min[2],
-        .aabb_max_x = self.aabb.max[0],
-        .aabb_max_y = self.aabb.max[1],
-        .aabb_max_z = self.aabb.max[2],
+        .aabb = self.aabb.toStableLayout(),
     }, .little);
 
     for (self.lods, geometry_offsets) |*lod, offset| {
@@ -231,23 +223,13 @@ pub const gpu_geometry_header_size: usize = 52;
 pub const GPUMeshDesc = struct {
     lod_offset: u32,
     lod_count: u32,
-    aabb_min_x: f32,
-    aabb_min_y: f32,
-    aabb_min_z: f32,
-    aabb_max_x: f32,
-    aabb_max_y: f32,
-    aabb_max_z: f32,
+    aabb: [6]f32,
 
     pub fn fromMesh(mesh: *const Mesh) GPUMeshDesc {
         return .{
             .lod_offset = if (mesh.gpu_meta) |gpu_meta| gpu_meta.lod_offset else 0,
             .lod_count = @intCast(mesh.lods.len),
-            .aabb_min_x = mesh.aabb.min[0],
-            .aabb_min_y = mesh.aabb.min[1],
-            .aabb_min_z = mesh.aabb.min[2],
-            .aabb_max_x = mesh.aabb.max[0],
-            .aabb_max_y = mesh.aabb.max[1],
-            .aabb_max_z = mesh.aabb.max[2],
+            .aabb = mesh.aabb.toStableLayout(),
         };
     }
 };
@@ -277,12 +259,7 @@ pub const Header = extern struct {
     magic: [4]u8,
     version: u32,
     lod_count: u32,
-    aabb_min_x: f32,
-    aabb_min_y: f32,
-    aabb_min_z: f32,
-    aabb_max_x: f32,
-    aabb_max_y: f32,
-    aabb_max_z: f32,
+    aabb: [6]f32,
 };
 
 pub const LODEntry = extern struct {

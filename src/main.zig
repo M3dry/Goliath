@@ -204,8 +204,7 @@ fn meshBlob(mesh: *const runtime.Mesh, geometry_gid: runtime.AssetSystem.Gid, sc
     }};
     return .{
         .lods = lods_storage,
-        .aabb_min = .{ mesh.aabb.min[0], mesh.aabb.min[1], mesh.aabb.min[2] },
-        .aabb_max = .{ mesh.aabb.max[0], mesh.aabb.max[1], mesh.aabb.max[2] },
+        .aabb = mesh.aabb.toStableLayout(),
     };
 }
 
@@ -456,7 +455,13 @@ pub fn main(init: std.process.Init) !void {
             .skin = 0,
         } }), .skeleton = .{
             .gid = skeleton_gid,
-            .skins = (&paladin_skin)[0..1],
+            // .skins = (&paladin_skin)[0..1],
+            .skins_volumes = &([1]runtime.AssetSystem.ModelRegistry.IngestModel.SkinsVolumesData{
+                .{
+                    .skin = base.util.toConstView(paladin_skin),
+                    .volumes = &([0]base.AABB{}),
+                }
+            }),
         } } }, "paladin");
 
         // write the manifest
@@ -813,6 +818,20 @@ pub fn main(init: std.process.Init) !void {
                 },
             });
 
+            const volumes_ref = try rg.addBuffer(.{
+                .buffer = asset_system.model_reg.current_volumes_buf,
+                .offset = 0,
+                .size = asset_system.model_reg.current_volumes_buf.size,
+                .start_usage = .{
+                    .stage = .{ .compute_shader_bit = true, .vertex_shader_bit = true, .fragment_shader_bit = true },
+                    .access = .{ .shader_storage_read_bit = true },
+                },
+                .end_usage = .{
+                    .stage = .{ .compute_shader_bit = true, .vertex_shader_bit = true, .fragment_shader_bit = true },
+                    .access = .{ .shader_storage_read_bit = true },
+                },
+            });
+
             const static_drawlist = scene_gpu.staticDrawlist(ctx.current_frame);
             const world_instances_ref = try rg.addBuffer(.{
                 .buffer = static_drawlist,
@@ -1013,52 +1032,13 @@ pub fn main(init: std.process.Init) !void {
                 .end_usage = .{ .stage = .{ .compute_shader_bit = true }, .access = .{ .shader_storage_read_bit = true } },
             });
 
-            // Upload skinned world instances
-            // {
-            //     const body_dense = asset_system.denseIndex(body_mesh_gid);
-            //     const helmet_dense = asset_system.denseIndex(helmet_mesh_gid);
-            //
-            //     const mapped = skinned_world_instances_buf.mapped.?;
-            //     const instances = std.mem.bytesAsSlice(u32, mapped[0 .. skinned_instance_count * Culling.skinned_world_instance_size]);
-            //     // mesh_desc_ix = mesh registry slot; both use joint_offset 0
-            //     instances[0] = helmet_dense;
-            //     instances[1] = 0; // joint_offset
-            //     // transform at offset 2 (two u32s skipped)
-            //     @memcpy(std.mem.sliceAsBytes(instances[2..18]), std.mem.asBytes(&paladin_matrices[0]));
-            //     const base_off = Culling.skinned_world_instance_size;
-            //     const inst2 = std.mem.bytesAsSlice(u32, mapped[base_off..][0..Culling.skinned_world_instance_size]);
-            //
-            //     inst2[0] = body_dense;
-            //     inst2[1] = 0; // joint_offset
-            //     @memcpy(std.mem.sliceAsBytes(inst2[2..18]), std.mem.asBytes(&paladin_matrices[0]));
-            //     if (!skinned_world_instances_buf.coherent)
-            //         skinned_world_instances_buf.flush(.from(&ctx), 0, skinned_world_instances_buf.size);
-            //
-            //     const base_off2 = Culling.skinned_world_instance_size * 2;
-            //     const inst3 = std.mem.bytesAsSlice(u32, mapped[base_off2..][0..Culling.skinned_world_instance_size]);
-            //
-            //     inst3[0] = helmet_dense;
-            //     inst3[1] = 0; // joint_offset
-            //     @memcpy(std.mem.sliceAsBytes(inst3[2..18]), std.mem.asBytes(&paladin_matrices[1]));
-            //     if (!skinned_world_instances_buf.coherent)
-            //         skinned_world_instances_buf.flush(.from(&ctx), 0, skinned_world_instances_buf.size);
-            //
-            //     const base_off3 = Culling.skinned_world_instance_size * 3;
-            //     const inst4 = std.mem.bytesAsSlice(u32, mapped[base_off3..][0..Culling.skinned_world_instance_size]);
-            //
-            //     inst4[0] = body_dense;
-            //     inst4[1] = 0; // joint_offset
-            //     @memcpy(std.mem.sliceAsBytes(inst4[2..18]), std.mem.asBytes(&paladin_matrices[1]));
-            //     if (!skinned_world_instances_buf.coherent)
-            //         skinned_world_instances_buf.flush(.from(&ctx), 0, skinned_world_instances_buf.size);
-            // }
-
             var anim_cull_pc_buf: [Culling.AnimatedCullPC.size]u8 = undefined;
             try culling.cullAnimated(&rg, .{
                 .vp = cam.view_projection,
                 .world_instances_ref = skinned_world_instances_ref,
                 .mesh_descs_ref = mesh_descs_ref,
                 .lod_entries_ref = lod_entries_ref,
+                .volumes_ref = volumes_ref,
                 .renderables_ref = renderables_ref,
                 .draw_cmds_ref = skinned_draw_cmds_ref,
                 .arena_ref = arena_ref,

@@ -55,11 +55,13 @@ void compute(uint3 tid : SV_DispatchThreadID) {
     if (tid.x >= pc.instance_count) return;
 
     WorldInstance inst = pc.world_instances[tid.x];
-    MeshDesc md = pc.mesh_descs[inst.mesh_desc_ix];
+    if (!instanceReady(inst)) return;
 
-    if (!frustum_test(pc.vp, inst.transform, md.min, md.max)) return;
+    MeshDesc md = pc.mesh_descs[instanceMeshDesc(inst)];
 
-    float3 center = mul(inst.transform, float4(0.5 * (md.min + md.max), 1.0)).xyz;
+    if (!frustum_test(pc.vp, inst.transform, md.aabb.min, md.aabb.max)) return;
+
+    float3 center = mul(inst.transform, float4(0.5 * (md.aabb.min + md.aabb.max), 1.0)).xyz;
     float dist = length(center - pc.camera_pos);
     float ppf = 2.0 * tan(pc.fov_y * 0.5) / pc.screen_height;
 

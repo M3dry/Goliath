@@ -12,7 +12,7 @@ pub const RenderableEntry = extern struct {
     material_instance: u32,
 };
 
-pub const StaticWorldInstance = struct {
+pub const StaticWorldInstance = extern struct {
     mesh_desc_ix: u32,
     world_transform: [4][4]f32,
 };
@@ -34,9 +34,10 @@ pub const CullPC = struct {
     pub const size = base.push_constant.size(CullPC, base.layout.scalar);
 };
 
-pub const SkinnedWorldInstance = struct {
+pub const SkinnedWorldInstance = extern struct {
     mesh_desc_ix: u32,
     joint_offset: u32,
+    volumes_offset: u32,
     world_transform: [4][4]f32,
 };
 
@@ -45,6 +46,7 @@ pub const AnimatedCullPC = struct {
     world_instances_address: u64,
     mesh_descs_address: u64,
     lod_entries_address: u64,
+    volumes_address: u64,
     renderables_address: u64,
     draw_cmds_address: u64,
     arena_address: u64,
@@ -172,6 +174,7 @@ pub const AnimatedCullParams = struct {
     world_instances_ref: base.RenderGraph.BufferRef,
     mesh_descs_ref: base.RenderGraph.BufferRef,
     lod_entries_ref: base.RenderGraph.BufferRef,
+    volumes_ref: base.RenderGraph.BufferRef,
     renderables_ref: base.RenderGraph.BufferRef,
     draw_cmds_ref: base.RenderGraph.BufferRef,
     arena_ref: base.RenderGraph.BufferRef,
@@ -197,6 +200,7 @@ pub fn cullAnimated(
         .world_instances_address = rg.getBuffer(p.world_instances_ref).address,
         .mesh_descs_address = rg.getBuffer(p.mesh_descs_ref).address,
         .lod_entries_address = rg.getBuffer(p.lod_entries_ref).address,
+        .volumes_address = rg.getBuffer(p.volumes_ref).address,
         .renderables_address = rg.getBuffer(p.renderables_ref).address,
         .draw_cmds_address = rg.getBuffer(p.draw_cmds_ref).address,
         .arena_address = rg.getBuffer(p.arena_ref).address,
@@ -228,6 +232,10 @@ pub fn cullAnimated(
         .access = .{ .shader_storage_read_bit = true },
     });
     try compute_pass.readBuffer(p.lod_entries_ref, .{
+        .stage = .{ .compute_shader_bit = true },
+        .access = .{ .shader_storage_read_bit = true },
+    });
+    try compute_pass.readBuffer(p.volumes_ref, .{
         .stage = .{ .compute_shader_bit = true },
         .access = .{ .shader_storage_read_bit = true },
     });

@@ -57,7 +57,7 @@ pub fn fromShape(alloc: Allocator, shape: zmesh.Shape) !MeshIO {
 
     return packGeometry(alloc, vertex_count, index_count, stride, pos_off, norm_off, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF,
         .{ tc0_off, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF },
-        .{ aabb[0], aabb[1], aabb[2] }, .{ aabb[3], aabb[4], aabb[5] }, geo.items);
+        .{ aabb[0], aabb[1], aabb[2], aabb[3], aabb[4], aabb[5] }, geo.items);
 }
 
 /// Converts a single glTF primitive to a MeshIO. The caller must keep `data`
@@ -184,8 +184,11 @@ pub fn fromGltfPrimitive(
         }
     }
 
-    var aabb_min: [3]f32 = .{ std.math.floatMax(f32), std.math.floatMax(f32), std.math.floatMax(f32) };
-    var aabb_max: [3]f32 = .{ -std.math.floatMax(f32), -std.math.floatMax(f32), -std.math.floatMax(f32) };
+    var aabb: base.AABB = .{
+        .min = .{ std.math.floatMax(f32), std.math.floatMax(f32), std.math.floatMax(f32) },
+        .max = .{ -std.math.floatMax(f32), -std.math.floatMax(f32), -std.math.floatMax(f32) },
+    };
+
     if (has_joints) {
         for (prim.attributes[0..prim.attributes_count]) |attrib| {
             if (attrib.type == .joints and attrib.index == 0) {
@@ -205,8 +208,8 @@ pub fn fromGltfPrimitive(
 
     for (prim.attributes[0..prim.attributes_count]) |attrib| {
         if (attrib.type == .position) {            const pos = attrib.data;
-            if (pos.has_min != 0) aabb_min = .{ pos.min[0], pos.min[1], pos.min[2] };
-            if (pos.has_max != 0) aabb_max = .{ pos.max[0], pos.max[1], pos.max[2] };
+            if (pos.has_min != 0) aabb.min = .{ pos.min[0], pos.min[1], pos.min[2] };
+            if (pos.has_max != 0) aabb.max = .{ pos.max[0], pos.max[1], pos.max[2] };
             break;
         }
     }
@@ -221,7 +224,7 @@ pub fn fromGltfPrimitive(
     } else -1;
 
     const mesh_io = try packGeometry(alloc, draw_count, vertex_count, stride, pos_off, norm_off, tang_off, col_off,
-        joints0_off, weights0_off, tc_off, aabb_min, aabb_max, geo.items);
+        joints0_off, weights0_off, tc_off, aabb.toStableLayout(), geo.items);
     return .{ .mesh_io = mesh_io, .name = name, .material_index = material_index };
 }
 
@@ -241,8 +244,7 @@ fn packGeometry(
     joints0_offset: u32,
     weights0_offset: u32,
     texcoord_offsets: [4]u32,
-    aabb_min: [3]f32,
-    aabb_max: [3]f32,
+    aabb: [6]f32,
     geo_data: []const u8,
 ) !MeshIO {
     const hdr_size = @as(usize, @sizeOf(Mesh.Header));
@@ -256,8 +258,7 @@ fn packGeometry(
     buf.appendSliceAssumeCapacity(std.mem.asBytes(&[_]u8{ 'G', 'M', 'S', 'H' }));
     buf.appendSliceAssumeCapacity(std.mem.asBytes(&@as(u32, 0)));
     buf.appendSliceAssumeCapacity(std.mem.asBytes(&@as(u32, 1)));
-    buf.appendSliceAssumeCapacity(std.mem.asBytes(&aabb_min));
-    buf.appendSliceAssumeCapacity(std.mem.asBytes(&aabb_max));
+    buf.appendSliceAssumeCapacity(std.mem.asBytes(&aabb));
 
     const geometry_offset: isize = @intCast(hdr_size + lod_size);
     buf.appendSliceAssumeCapacity(std.mem.asBytes(&Mesh.LODEntry{

@@ -162,15 +162,14 @@ const AnimatedInstances = struct {
         const reuse_instance = self.free_instances.items.len != 0;
 
         if (!reuse_instance) try self.instances.ensureUnusedCapacity(alloc, 1);
-        try self.joints.ensureUnusedCapacity(alloc, joint_count);
-
-        const slot: u32 = if (reuse_instance) self.free_instances.pop().? else @intCast(self.instances.addOneAssumeCapacity());
 
         const joint_range: Range = if (self.free_joints.takeFirstFit(joint_count)) |range| range else blk: {
             const start = self.joints.items.len;
-            _ = self.joints.addManyAsSliceAssumeCapacity(joint_count);
+            _ = try self.joints.addManyAsSlice(alloc, joint_count);
             break :blk .{ .start = @intCast(start), .end = @intCast(self.joints.items.len) };
         };
+
+        const slot: u32 = if (reuse_instance) self.free_instances.pop().? else @intCast(self.instances.addOneAssumeCapacity());
 
         self.instances.set(slot, .{
             .skins = skins,
@@ -252,7 +251,7 @@ const DrawableMeshes = struct {
 
         self.static_drawlist.appendAssumeCapacity(.{
             .draw = .{
-                .mesh_desc_ix = mesh_dense,
+                .mesh_desc_ix = (mesh_dense << 1) & 1,
                 .world_transform = @bitCast(world_transform),
             },
             .sparse_id = sparse_id,
@@ -267,7 +266,7 @@ const DrawableMeshes = struct {
         return .{ .sparse = sparse_id };
     }
 
-    pub fn addSkinned(self: *DrawableMeshes, alloc: Allocator, mesh_dense: u32, joint_offset: u32, world_transform: Mat) !Id {
+    pub fn addSkinned(self: *DrawableMeshes, alloc: Allocator, mesh_dense: u32, joint_offset: u32, volumes_offset: u32, world_transform: Mat) !Id {
         const reusable = self.findInvalidSparse();
         try self.skinned_drawlist.ensureUnusedCapacity(alloc, 1);
         if (reusable == null) try self.sparse.ensureUnusedCapacity(alloc, 1);
@@ -276,8 +275,9 @@ const DrawableMeshes = struct {
         const sparse_id: u32 = reusable orelse @intCast(self.sparse.items.len);
         self.skinned_drawlist.appendAssumeCapacity(.{
             .draw = .{
-                .mesh_desc_ix = mesh_dense,
+                .mesh_desc_ix = (mesh_dense << 1) | 1, // TODO: set readiness bit to 0 by default, and push drawable to a "finalize" queue so we can make it ready only after the upload gens are set (both volume and mesh desc), same for addStatic
                 .joint_offset = joint_offset,
+                .volumes_offset = volumes_offset,
                 .world_transform = @bitCast(world_transform),
             },
             .sparse_id = sparse_id,
@@ -790,8 +790,6 @@ pub const Node = struct {
         model_mesh: struct {
             gid: Gid,
             dense: u32,
-            joint_offset: u32 = std.math.maxInt(u32),
-
             drawable_id: DrawableMeshes.Id,
         },
         model_anchor: struct {
@@ -1102,7 +1100,7 @@ pub fn addTemplateScene(self: *Scene, target_node: Exposed.Id, ts: *TemplateScen
                             break :blk null;
                         } else null;
 
-                        var joint_offset_start: u32 = 0;
+                        var joint_offset: u32 = 0;
                         node_items[runtime_index] = .{
                             .payload = .{ .model_anchor = .{
                                 .model_gid = m.gid,
@@ -1113,7 +1111,7 @@ pub fn addTemplateScene(self: *Scene, target_node: Exposed.Id, ts: *TemplateScen
 
                                     try self.pose_pool.acquirePose(p);
                                     const id = try self.animated_instances.addInstance(alloc, skeleton.?.skins, p, joint_count);
-                                    joint_offset_start = self.animated_instances.instances.items(.joint_range)[id.slot].start;
+                                    joint_offset = self.animated_instances.instances.items(.joint_range)[id.slot].start;
                                     break :blk id;
                                 } else null,
                             } },
@@ -1131,16 +1129,18 @@ pub fn addTemplateScene(self: *Scene, target_node: Exposed.Id, ts: *TemplateScen
                         for (meshes, transforms, skins, mesh_gids) |mesh_dense, transform, skin, mesh_gid| {
                             if (skin != std.math.maxInt(u32) and skeleton == null) return error.SkinWithoutSkeleton;
 
-                            const joint_offset: u32, const drawable_id: DrawableMeshes.Id = if (pose) |_| blk: {
-                                var sum: u32 = joint_offset_start;
-                                for (0..skin) |s_ix| sum += @intCast(skeleton.?.skins[s_ix].inverse_bind_matrices.len);
+                            const drawable_id: DrawableMeshes.Id = if (pose) |_| blk: {
+                                const volume_loc = skeleton.?.volumes[skin];
+                                const volume_offset = if (volume_loc.isNone()) std.math.maxInt(u32) else volume_loc.range.start;
 
-                                break :blk .{ sum, try self.drawable_meshes.addSkinned(alloc, mesh_dense, sum, base.zmath.identity()) };
-                            } else .{ std.math.maxInt(u32), try self.drawable_meshes.addStatic(alloc, mesh_dense, base.zmath.identity()) };
+                                const id = try self.drawable_meshes.addSkinned(alloc, mesh_dense, joint_offset, volume_offset, base.zmath.identity());
+                                joint_offset += @intCast(skeleton.?.skins[skin].inverse_bind_matrices.len);
+                                break :blk id;
+                            } else try self.drawable_meshes.addStatic(alloc, mesh_dense, base.zmath.identity());
 
                             const child_index: u32 = @intCast(insert_at + cursor);
                             node_items[child_index] = .{
-                                .payload = .{ .model_mesh = .{ .gid = mesh_gid, .dense = mesh_dense, .joint_offset = joint_offset, .drawable_id = drawable_id } },
+                                .payload = .{ .model_mesh = .{ .gid = mesh_gid, .dense = mesh_dense, .drawable_id = drawable_id } },
                                 .parent_transform_relation = .inherit_transform,
                                 .local_transform = transform,
                                 .self = child_index,

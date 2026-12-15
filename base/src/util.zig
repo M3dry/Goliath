@@ -10,11 +10,6 @@ pub const const_view = @import("util/const_view.zig");
 pub const ConstView = const_view.ConstView;
 pub const toConstView = const_view.toConstView;
 
-pub const AABB = struct {
-    min: zm.Vec,
-    max: zm.Vec,
-};
-
 pub const TRS = struct {
     translation: [3]f32,
     rotation: [4]f32,
