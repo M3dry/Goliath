@@ -99,7 +99,7 @@ pub fn init() ModelRegistry {
     return .{};
 }
 
-pub fn deinit(self: *ModelRegistry, alloc: Allocator) void {
+pub fn deinit(self: *ModelRegistry, ctx: base.Ctx.Query(&.{ .destroy_queue, .transport }), alloc: Allocator) void {
     for (self.models.items) |*model| {
         model.meshes.deinit(alloc);
 
@@ -115,6 +115,10 @@ pub fn deinit(self: *ModelRegistry, alloc: Allocator) void {
 
     self.volumes.deinit(alloc);
     self.free_volumes.deinit(alloc);
+
+    ctx.view.transport.unqueue(self.volumes_ticket, false);
+    self.current_volumes_buf.deinit(.from(ctx));
+    self.staging_volumes_buf.deinit(.from(ctx));
 }
 
 pub fn new(self: *ModelRegistry, alloc: Allocator) !u32 {
@@ -192,6 +196,7 @@ pub fn acquire(self: *ModelRegistry, alloc: Allocator, io: std.Io, loader: *Load
 
             dst_volume.* = try self.alloc_volume_loc(alloc, source.volumes);
             errdefer self.free_volume_loc(alloc, dst_volume.*);
+            if (source.volumes.len != 0) self.gpu_volumes_dirty = true;
 
             initialized += 1;
         }

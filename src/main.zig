@@ -3,6 +3,8 @@ const runtime = @import("runtime");
 const shaders = @import("shaders");
 const build_options = @import("build_options");
 
+const DebugDraws = @import("debug_draws.zig");
+
 const rebuild_assets = build_options.asset_system_rebuild;
 
 const base = runtime.base;
@@ -445,24 +447,27 @@ pub fn main(init: std.process.Init) !void {
         const paladin_skin = try runtime.Skin.fromGltf(gpa, gltf_data, 0, paladin_node_map);
         defer paladin_skin.deinit(gpa);
 
-        _ = try ingestAndFinalize(&asset_system, .{ .model = .{ .meshes = &([2]runtime.AssetSystem.ModelRegistry.IngestModel.MeshData{ .{
-            .gid = body_gid,
-            .transform = zm.identity(),
-            .skin = 0,
-        }, .{
-            .gid = helmet_gid,
-            .transform = zm.identity(),
-            .skin = 0,
-        } }), .skeleton = .{
-            .gid = skeleton_gid,
-            // .skins = (&paladin_skin)[0..1],
-            .skins_volumes = &([1]runtime.AssetSystem.ModelRegistry.IngestModel.SkinsVolumesData{
-                .{
-                    .skin = base.util.toConstView(paladin_skin),
-                    .volumes = &([0]base.AABB{}),
-                }
-            }),
-        } } }, "paladin");
+        _ = try ingestAndFinalize(&asset_system, .{
+            .model = .{
+                .meshes = &([2]runtime.AssetSystem.ModelRegistry.IngestModel.MeshData{ .{
+                    .gid = body_gid,
+                    .transform = zm.identity(),
+                    .skin = 0,
+                }, .{
+                    .gid = helmet_gid,
+                    .transform = zm.identity(),
+                    .skin = 0,
+                } }),
+                .skeleton = .{
+                    .gid = skeleton_gid,
+                    // .skins = (&paladin_skin)[0..1],
+                    .skins_volumes = &([1]runtime.AssetSystem.ModelRegistry.IngestModel.SkinsVolumesData{.{
+                        .skin = base.util.toConstView(paladin_skin),
+                        .volumes = &([0]base.AABB{}),
+                    }}),
+                },
+            },
+        }, "paladin");
 
         // write the manifest
         var manifest_writer_buf: [1024]u8 = undefined;
@@ -604,11 +609,11 @@ pub fn main(init: std.process.Init) !void {
 
     // GRID drawing pipeline
     const fullscreen_vert_spirv = shaders.get(.fullscreen_triangle);
-    const fullscreen_vert_mod = try base.ShaderModule.init(.from(&ctx), fullscreen_vert_spirv);
+    var fullscreen_vert_mod = try base.ShaderModule.init(.from(&ctx), fullscreen_vert_spirv);
     defer fullscreen_vert_mod.deinit(.from(&ctx));
 
     const grid_spirv = shaders.get(.grid);
-    const grid_mod = try base.ShaderModule.init(.from(&ctx), grid_spirv);
+    var grid_mod = try base.ShaderModule.init(.from(&ctx), grid_spirv);
     defer grid_mod.deinit(.from(&ctx));
 
     const GridPC = struct {
@@ -640,6 +645,12 @@ pub fn main(init: std.process.Init) !void {
     grid_pipeline.depth_compare_op = .less;
     grid_pipeline.depth_write_enable = .true;
     grid_pipeline.cull_mode = .{};
+
+    var debug_draws = try DebugDraws.init(.from(&ctx));
+    defer debug_draws.deinit(.from(&ctx));
+
+    var dd_arena = std.heap.ArenaAllocator.init(gpa);
+    defer dd_arena.deinit();
 
     const aspect = @as(f32, @floatFromInt(ctx.render_extent.width)) / @as(f32, @floatFromInt(ctx.render_extent.height));
     var cam = base.Camera.initLookAt(
@@ -1160,6 +1171,23 @@ pub fn main(init: std.process.Init) !void {
                 .push_constant = &grid_pc_buf,
                 .vertex_count = 3,
             });
+
+            _ = dd_arena.reset(.retain_capacity);
+            var debug_draws_rg_drawer = try DebugDraws.RenderGraphDrawer.init(dd_arena.allocator(), &debug_draws, &rg, rt_ref, rt.view, render_extent);
+            {
+                const scene_nodes = n1_scene.nodes.slice();
+                const meshes = asset_system.mesh_reg.meshes.items(.desc);
+                for (scene_nodes.items(.node), scene_nodes.items(.world_transform)) |node, transform| {
+                    if (switch (node.payload) {
+                        .mesh => |m| m.dense,
+                        .model_mesh => |m| m.dense,
+                        else => null,
+                    }) |dense| {
+                        const aabb = base.AABB.initFromStable(meshes[dense].aabb).transform(transform);
+                        try debug_draws_rg_drawer.drawAABB(aabb, .{ 0, 0, 1.0, 1.0 }, cam.view_projection);
+                    }
+                }
+            }
 
             try rg.run(.from(&ctx), frame.cmd_buf);
 

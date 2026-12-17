@@ -81,6 +81,7 @@ pub const Description = struct {
     set_layouts: []const vk.DescriptorSetLayout = &.{},
     push_constant_size: u32 = 0,
     fill_mode: vk.PolygonMode = .fill,
+    topology: vk.PrimitiveTopology = .triangle_list,
     color_attachments: []const ColorAttachment = &.{},
     depth_format: vk.Format = .undefined,
     stencil_format: vk.Format = .undefined,
@@ -110,7 +111,7 @@ pub fn init(ctx: Ctx.Query(&.{ .device, .render_extent }), desc: Description) !S
     const vertex_input = vk.PipelineVertexInputStateCreateInfo{};
 
     const input_assembly = vk.PipelineInputAssemblyStateCreateInfo{
-        .topology = .triangle_list,
+        .topology = desc.topology,
         .primitive_restart_enable = .false,
     };
 
@@ -182,7 +183,6 @@ pub fn init(ctx: Ctx.Query(&.{ .device, .render_extent }), desc: Description) !S
         .line_width,
         .cull_mode,
         .front_face,
-        .primitive_topology,
         .depth_test_enable,
         .depth_write_enable,
         .depth_compare_op,
@@ -275,7 +275,6 @@ pub fn deinit(self: *Self, ctx: Ctx.Query(&.{ .device })) void {
 }
 
 pub fn bind(self: *const Self, ctx: Ctx.Query(&.{ .device }), cmd_buf: vk.CommandBuffer) void {
-    ctx.view.device.cmdSetPrimitiveTopology(cmd_buf, self.topology);
     ctx.view.device.cmdSetPrimitiveRestartEnable(cmd_buf, self.primitive_restart_enable);
     ctx.view.device.cmdSetViewport(cmd_buf, 0, (&self.viewport)[0..1]);
     ctx.view.device.cmdSetScissor(cmd_buf, 0, (&self.scissor)[0..1]);

@@ -132,7 +132,7 @@ pub const Capability = enum {
             .render_extent,
             => ctx.render_extent,
             .render_format,
-            => ctx.render_extent,
+            => ctx.render_format,
             .vkb => ctx.graphics.vkb,
             .instance,
             => ctx.graphics.instance,

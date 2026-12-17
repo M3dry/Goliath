@@ -1,4 +1,5 @@
 const std = @import("std");
+const zm = @import("zmath");
 
 const AABB = @This();
 pub const Vec3 = @Vector(3, f32);
@@ -31,6 +32,32 @@ pub fn extendByAABB(self: AABB, other: AABB) AABB {
     return .{
         .min = @min(self.min, other.min),
         .max = @max(self.max, other.max),
+    };
+}
+
+pub fn transform(self: AABB, mat: zm.Mat) AABB {
+    const center = (self.min + self.max) * @as(Vec3, @splat(0.5));
+    const extents = (self.max - self.min) * @as(Vec3, @splat(0.5));
+
+    const x_axis: Vec3 = .{ mat[0][0], mat[0][1], mat[0][2] };
+    const y_axis: Vec3 = .{ mat[1][0], mat[1][1], mat[1][2] };
+    const z_axis: Vec3 = .{ mat[2][0], mat[2][1], mat[2][2] };
+    const translation: Vec3 = .{ mat[3][0], mat[3][1], mat[3][2] };
+
+    const new_center =
+        x_axis * @as(Vec3, @splat(center[0])) +
+        y_axis * @as(Vec3, @splat(center[1])) +
+        z_axis * @as(Vec3, @splat(center[2])) +
+        translation;
+
+    const new_extents =
+        @abs(x_axis) * @as(Vec3, @splat(extents[0])) +
+        @abs(y_axis) * @as(Vec3, @splat(extents[1])) +
+        @abs(z_axis) * @as(Vec3, @splat(extents[2]));
+
+    return .{
+        .min = new_center - new_extents,
+        .max = new_center + new_extents,
     };
 }
 

@@ -194,7 +194,7 @@ pub fn init(ctx: base.Ctx.Query(&.{ .device, .render_extent }), vis_set_layout: 
     }, null);
     errdefer ctx.view.device.destroyDescriptorSetLayout(ubo_set_layout, null);
 
-    const pbr_mod = try base.ShaderModule.init(.from(ctx), shaders.get(.visbuffer_pbr_shading));
+    var pbr_mod = try base.ShaderModule.init(.from(ctx), shaders.get(.visbuffer_pbr_shading));
     defer pbr_mod.deinit(.from(ctx));
 
     const pipeline = try base.ComputePipeline.init(.from(ctx), .{

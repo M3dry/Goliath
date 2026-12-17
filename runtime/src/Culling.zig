@@ -71,7 +71,7 @@ pub fn init(ctx: base.Ctx.Query(&.{ .device, .subgroup_props, .render_extent }))
 
     const cull_comp = if (waveballot) shaders.get(.cull_renderables_wave) else shaders.get(.cull_renderables_default);
 
-    const cull_comp_mod = try base.ShaderModule.init(.from(ctx), cull_comp);
+    var cull_comp_mod = try base.ShaderModule.init(.from(ctx), cull_comp);
     defer cull_comp_mod.deinit(.from(ctx));
 
     const pipeline = try base.ComputePipeline.init(.from(ctx), .{
@@ -81,7 +81,7 @@ pub fn init(ctx: base.Ctx.Query(&.{ .device, .subgroup_props, .render_extent }))
     });
 
     const anim_comp = if (waveballot) shaders.get(.cull_animated_renderables_wave) else shaders.get(.cull_animated_renderables_default);
-    const anim_comp_mod = try base.ShaderModule.init(.from(ctx), anim_comp);
+    var anim_comp_mod = try base.ShaderModule.init(.from(ctx), anim_comp);
     defer anim_comp_mod.deinit(.from(ctx));
 
     const animated_pipeline = try base.ComputePipeline.init(.from(ctx), .{

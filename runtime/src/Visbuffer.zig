@@ -104,7 +104,7 @@ pub fn init(ctx: base.Ctx.Query(&.{ .device, .subgroup_props, .vma_allocator, .d
         errdefer for (0..n) |i| if (i == n) break else images[i].deinit(.from(ctx));
     }
 
-    const vis_mod = try base.ShaderModule.init(.from(ctx), shaders.get(.visbuffer_raster));
+    var vis_mod = try base.ShaderModule.init(.from(ctx), shaders.get(.visbuffer_raster));
     defer vis_mod.deinit(.from(ctx));
 
     var pipeline = try base.GraphicsPipeline.init(.from(ctx), .{
@@ -121,7 +121,7 @@ pub fn init(ctx: base.Ctx.Query(&.{ .device, .subgroup_props, .vma_allocator, .d
     pipeline.depth_write_enable = .true;
     pipeline.depth_compare_op = .less;
 
-    const skinned_vert_mod = try base.ShaderModule.init(.from(ctx), shaders.get(.visbuffer_raster_skinned));
+    var skinned_vert_mod = try base.ShaderModule.init(.from(ctx), shaders.get(.visbuffer_raster_skinned));
     defer skinned_vert_mod.deinit(.from(ctx));
 
     var skinned_pipeline = try base.GraphicsPipeline.init(.from(ctx), .{
@@ -175,11 +175,11 @@ pub fn init(ctx: base.Ctx.Query(&.{ .device, .subgroup_props, .vma_allocator, .d
     const fragments_mod_spv = if (wavematch) shaders.get(.visbuffer_schema_fragments_wavematch) else if (waveballot) shaders.get(.visbuffer_schema_fragments_waveballot) else shaders.get(.visbuffer_schema_fragments_default);
     const offsets_shader = if (wavearithmetic and subgroup_size * subgroup_size >= 256) shaders.get(.visbuffer_schema_offsets_wavearithmetic) else shaders.get(.visbuffer_schema_offsets_default);
 
-    const count_mod = try base.ShaderModule.init(.from(ctx), count_mod_spv);
+    var count_mod = try base.ShaderModule.init(.from(ctx), count_mod_spv);
     defer count_mod.deinit(.from(ctx));
-    const offsets_mod = try base.ShaderModule.init(.from(ctx), offsets_shader);
+    var offsets_mod = try base.ShaderModule.init(.from(ctx), offsets_shader);
     defer offsets_mod.deinit(.from(ctx));
-    const fragments_mod = try base.ShaderModule.init(.from(ctx), fragments_mod_spv);
+    var fragments_mod = try base.ShaderModule.init(.from(ctx), fragments_mod_spv);
     defer fragments_mod.deinit(.from(ctx));
 
     var count_pipeline = try base.ComputePipeline.init(.from(ctx), .{

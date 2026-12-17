@@ -146,7 +146,7 @@ const BufferRefUsage = struct {
 };
 
 pub const GraphicsPass = struct {
-    pipeline: *GraphicsPipeline,
+    pipeline: *const GraphicsPipeline,
     color_attachments: []const ColorAttachment = &.{},
     depth_attachment: ?DepthAttachment = null,
     stencil_attachment: ?StencilAttachment = null,
@@ -164,7 +164,7 @@ pub const GraphicsPass = struct {
 };
 
 pub const ComputePass = struct {
-    pipeline: *ComputePipeline,
+    pipeline: *const ComputePipeline,
     descriptor_sets: []const u64 = &.{},
     reads_images: std.ArrayListUnmanaged(ImageRefUsage) = .empty,
     reads_buffers: std.ArrayListUnmanaged(BufferRefUsage) = .empty,

@@ -218,7 +218,7 @@ pub fn deinit(self: *AssetSystem, ctx: base.Ctx.Query(&.{ .destroy_queue, .trans
     self.geometry_reg.deinit(.from(ctx), self.alloc);
     self.material_reg.deinit(.from(ctx), self.alloc);
     self.skeleton_reg.deinit(self.alloc);
-    self.model_reg.deinit(self.alloc);
+    self.model_reg.deinit(.from(ctx), self.alloc);
 
     self.pending_patches.deinit(self.alloc);
 }

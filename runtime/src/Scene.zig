@@ -251,7 +251,7 @@ const DrawableMeshes = struct {
 
         self.static_drawlist.appendAssumeCapacity(.{
             .draw = .{
-                .mesh_desc_ix = (mesh_dense << 1) & 1,
+                .mesh_desc_ix = (mesh_dense << 1) | 1,
                 .world_transform = @bitCast(world_transform),
             },
             .sparse_id = sparse_id,
@@ -1100,7 +1100,7 @@ pub fn addTemplateScene(self: *Scene, target_node: Exposed.Id, ts: *TemplateScen
                             break :blk null;
                         } else null;
 
-                        var joint_offset: u32 = 0;
+                        var base_joint_offset: u32 = 0;
                         node_items[runtime_index] = .{
                             .payload = .{ .model_anchor = .{
                                 .model_gid = m.gid,
@@ -1111,7 +1111,7 @@ pub fn addTemplateScene(self: *Scene, target_node: Exposed.Id, ts: *TemplateScen
 
                                     try self.pose_pool.acquirePose(p);
                                     const id = try self.animated_instances.addInstance(alloc, skeleton.?.skins, p, joint_count);
-                                    joint_offset = self.animated_instances.instances.items(.joint_range)[id.slot].start;
+                                    base_joint_offset = self.animated_instances.instances.items(.joint_range)[id.slot].start;
                                     break :blk id;
                                 } else null,
                             } },
@@ -1133,9 +1133,10 @@ pub fn addTemplateScene(self: *Scene, target_node: Exposed.Id, ts: *TemplateScen
                                 const volume_loc = skeleton.?.volumes[skin];
                                 const volume_offset = if (volume_loc.isNone()) std.math.maxInt(u32) else volume_loc.range.start;
 
-                                const id = try self.drawable_meshes.addSkinned(alloc, mesh_dense, joint_offset, volume_offset, base.zmath.identity());
-                                joint_offset += @intCast(skeleton.?.skins[skin].inverse_bind_matrices.len);
-                                break :blk id;
+                                var joint_offset = base_joint_offset;
+                                for (0..skin) |s| joint_offset += @intCast(skeleton.?.skins[s].inverse_bind_matrices.len);
+
+                                break :blk try self.drawable_meshes.addSkinned(alloc, mesh_dense, joint_offset, volume_offset, base.zmath.identity());
                             } else try self.drawable_meshes.addStatic(alloc, mesh_dense, base.zmath.identity());
 
                             const child_index: u32 = @intCast(insert_at + cursor);
