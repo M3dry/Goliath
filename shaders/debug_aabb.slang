@@ -27,7 +27,15 @@ float4 vertex(uint vert_id : SV_VertexID) : SV_Position {
     return mul(pc.vp, float4(position, 1.0));
 }
 
+struct PSOutput {
+    float4 color : SV_Target0;
+    float depth : SV_Depth;
+};
+
 [shader("fragment")]
-float4 fragment() : SV_Target0 {
-    return pc.color;
+PSOutput fragment(float4 frag_coord : SV_Position) {
+    PSOutput output;
+    output.color = pc.color;
+    output.depth = frag_coord.z;
+    return output;
 }

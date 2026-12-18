@@ -31,10 +31,14 @@ pub fn init(ctx: base.Ctx.Query(&.{ .device, .render_extent, .render_format })) 
                 .format = ctx.view.render_format,
             },
         },
+        .depth_format = base.Ctx.depth_texture,
     });
     errdefer aabb_pipeline.deinit(.from(ctx));
     aabb_pipeline.cull_mode = .{};
     aabb_pipeline.line_width = 1.0;
+    aabb_pipeline.depth_test_enable = .true;
+    aabb_pipeline.depth_compare_op = .less;
+    aabb_pipeline.depth_write_enable = .true;
 
     return .{
         .aabb_mod = aabb_mod,
@@ -53,16 +57,25 @@ pub const RenderGraphDrawer = struct {
 
     aabb_pass: base.RenderGraph.GraphicsPassHandle,
 
-    pub fn init(alloc: Allocator, debug_draws: *const DebugDraws, rg: *base.RenderGraph, render_target: base.RenderGraph.ImageRef, render_target_view: base.vk.ImageView, render_extent: base.vk.Extent2D) !RenderGraphDrawer {
-        const aabb_pass = try rg.addGraphicsPass(.{ .pipeline = &debug_draws.aabb_pipeline, .color_attachments = &.{.{
-            .image = render_target,
-            .view = render_target_view,
-            .load_op = .load,
-            .store_op = .store,
-        }}, .render_area = .{
-            .offset = .{ .x = 0, .y = 0 },
-            .extent = render_extent,
-        } });
+    pub fn init(alloc: Allocator, debug_draws: *const DebugDraws, rg: *base.RenderGraph, render_target: base.RenderGraph.ImageRef, render_target_view: base.vk.ImageView, render_extent: base.vk.Extent2D, depth_image: base.RenderGraph.ImageRef, depth_view: base.vk.ImageView) !RenderGraphDrawer {
+        const aabb_pass = try rg.addGraphicsPass(.{
+            .pipeline = &debug_draws.aabb_pipeline,
+            .color_attachments = &.{.{
+                .image = render_target,
+                .view = render_target_view,
+                .load_op = .load,
+                .store_op = .store,
+            }},
+            .depth_attachment = .{
+                .image = depth_image,
+                .view = depth_view,
+                .load_op = .load,
+            },
+            .render_area = .{
+                .offset = .{ .x = 0, .y = 0 },
+                .extent = render_extent,
+            }
+        });
 
         return .{
             .alloc = alloc,

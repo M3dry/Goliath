@@ -4,6 +4,7 @@ const shaders = @import("shaders");
 const build_options = @import("build_options");
 
 const DebugDraws = @import("debug_draws.zig");
+const pose_bounds = @import("pose_bounds.zig");
 
 const rebuild_assets = build_options.asset_system_rebuild;
 
@@ -447,6 +448,22 @@ pub fn main(init: std.process.Init) !void {
         const paladin_skin = try runtime.Skin.fromGltf(gpa, gltf_data, 0, paladin_node_map);
         defer paladin_skin.deinit(gpa);
 
+        const body_volumes = try gpa.alloc(base.AABB, paladin_skin.inverse_bind_matrices.len);
+        defer gpa.free(body_volumes);
+        const helmet_volumes = try gpa.alloc(base.AABB, paladin_skin.inverse_bind_matrices.len);
+        defer gpa.free(helmet_volumes);
+
+        for (body_volumes, helmet_volumes) |*bv, *hv| {
+            bv.* = .{
+                .min = .{ std.math.inf(f32), std.math.inf(f32), std.math.inf(f32) },
+                .max = .{ -std.math.inf(f32), -std.math.inf(f32), -std.math.inf(f32) },
+            };
+            hv.* = bv.*;
+        }
+
+        pose_bounds.makeBounds(body_mesh.lods[0], body_volumes);
+        pose_bounds.makeBounds(helmet_mesh.lods[0], helmet_volumes);
+
         _ = try ingestAndFinalize(&asset_system, .{
             .model = .{
                 .meshes = &([2]runtime.AssetSystem.ModelRegistry.IngestModel.MeshData{ .{
@@ -460,10 +477,13 @@ pub fn main(init: std.process.Init) !void {
                 } }),
                 .skeleton = .{
                     .gid = skeleton_gid,
-                    // .skins = (&paladin_skin)[0..1],
-                    .skins_volumes = &([1]runtime.AssetSystem.ModelRegistry.IngestModel.SkinsVolumesData{.{
+                    .skins_volumes = &([2]runtime.AssetSystem.ModelRegistry.IngestModel.SkinsVolumesData{.{
                         .skin = base.util.toConstView(paladin_skin),
-                        .volumes = &([0]base.AABB{}),
+                        .volumes = body_volumes,
+                    },
+                    .{
+                        .skin = base.util.toConstView(paladin_skin),
+                        .volumes = helmet_volumes,
                     }}),
                 },
             },
@@ -1173,7 +1193,7 @@ pub fn main(init: std.process.Init) !void {
             });
 
             _ = dd_arena.reset(.retain_capacity);
-            var debug_draws_rg_drawer = try DebugDraws.RenderGraphDrawer.init(dd_arena.allocator(), &debug_draws, &rg, rt_ref, rt.view, render_extent);
+            var debug_draws_rg_drawer = try DebugDraws.RenderGraphDrawer.init(dd_arena.allocator(), &debug_draws, &rg, rt_ref, rt.view, render_extent, depth_ref, dt.view);
             {
                 const scene_nodes = n1_scene.nodes.slice();
                 const meshes = asset_system.mesh_reg.meshes.items(.desc);
@@ -1185,6 +1205,24 @@ pub fn main(init: std.process.Init) !void {
                     }) |dense| {
                         const aabb = base.AABB.initFromStable(meshes[dense].aabb).transform(transform);
                         try debug_draws_rg_drawer.drawAABB(aabb, .{ 0, 0, 1.0, 1.0 }, cam.view_projection);
+                    }
+
+                    switch (node.payload) {
+                        .model_anchor => |ma| {
+                            const vol_locs = asset_system.model_reg.getSkeleton(ma.model_dense).?.volumes;
+                            for (vol_locs) |vol_loc| {
+                                for (asset_system.model_reg.getVolumes(vol_loc)) |aabb_stable| {
+                                    const aabb = base.AABB.initFromStable(aabb_stable);
+                                    if (std.meta.eql(aabb, .{
+                                        .min = .{ std.math.inf(f32), std.math.inf(f32), std.math.inf(f32) },
+                                        .max = .{ -std.math.inf(f32), -std.math.inf(f32), -std.math.inf(f32) },
+                                    })) continue;
+
+                                    try debug_draws_rg_drawer.drawAABB(aabb.transform(transform), .{ 0, 1.0, 0, 1.0 }, cam.view_projection);
+                                }
+                            }
+                        },
+                        else => {},
                     }
                 }
             }

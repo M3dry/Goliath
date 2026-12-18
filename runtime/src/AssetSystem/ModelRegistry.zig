@@ -11,6 +11,18 @@ const Skin = @import("../Skin.zig");
 const Allocator = std.mem.Allocator;
 const ModelRegistry = @This();
 
+const AABBStable = struct {
+    data: [6]f32,
+
+    pub fn jsonParse(allocator: std.mem.Allocator, source: anytype, options: std.json.ParseOptions) std.json.ParseError(@TypeOf(source.*))!AABBStable {
+        const stable_ = try std.json.innerParse(?[6]f32, allocator, source, options);
+
+        return AABBStable{
+            .data = if (stable_) |s| s else .{ std.math.inf(f32), std.math.inf(f32), std.math.inf(f32), -std.math.inf(f32), -std.math.inf(f32), -std.math.inf(f32) }
+        };
+    }
+};
+
 // gets sent to the gpu in the skinned instances struct
 pub const VolumeLocation = struct {
     ready_from: u64, // upload gen from (inclusively) which the location is valid
@@ -58,7 +70,7 @@ const ModelBlob = struct {
         gid: Gid,
         skins_volumes: []struct {
             skin: Skin,
-            volumes: [][6]f32,
+            volumes: []AABBStable,
         },
     },
 };
@@ -194,7 +206,7 @@ pub fn acquire(self: *ModelRegistry, alloc: Allocator, io: std.Io, loader: *Load
                 .inverse_bind_matrices = inverse_bind_matrices,
             };
 
-            dst_volume.* = try self.alloc_volume_loc(alloc, source.volumes);
+            dst_volume.* = try self.alloc_volume_loc(alloc, @ptrCast(source.volumes));
             errdefer self.free_volume_loc(alloc, dst_volume.*);
             if (source.volumes.len != 0) self.gpu_volumes_dirty = true;
 
@@ -352,4 +364,8 @@ pub inline fn getSkeleton(self: *const ModelRegistry, id: u32) ?base.util.ConstV
     }
 
     return null;
+}
+
+pub inline fn getVolumes(self: *const ModelRegistry, vol_loc: VolumeLocation) [][6]f32 {
+    return self.volumes.items[vol_loc.range.start..vol_loc.range.end];
 }

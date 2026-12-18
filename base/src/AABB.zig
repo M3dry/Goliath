@@ -81,3 +81,19 @@ pub inline fn toStableLayout(self: AABB) [6]f32 {
 inline fn vec3ToArr(self: Vec3) [3]f32 {
     return @as([3]f32, @bitCast(self));
 }
+
+pub fn jsonStringify(self: *const AABB, jws: anytype) !void {
+    if (std.meta.eql(self.*, .{
+        .min = .{ std.math.inf(f32), std.math.inf(f32), std.math.inf(f32) },
+        .max = .{ -std.math.inf(f32), -std.math.inf(f32), -std.math.inf(f32) },
+    })) {
+        try jws.write(null);
+        return;
+    }
+
+    try jws.beginArray();
+    for (self.toStableLayout()) |v| {
+        try jws.write(v);
+    }
+    try jws.endArray();
+}

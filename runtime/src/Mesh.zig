@@ -54,8 +54,6 @@ pub fn init(alloc: Allocator, source: []const u8) !Mesh {
                     .weights0_offset = meta.weights0_offset,
                 },
             },
-            .geometry_buffer = null,
-            .on_gpu = false,
             .draw_count = entry.draw_count,
             .vertex_count = entry.vertex_count,
             .material_schema = entry.material_schema,
@@ -129,63 +127,34 @@ pub fn removeLod(self: *Mesh, alloc: Allocator, index: usize) error{MeshOnGPU}!v
 
 pub const Lod = struct {
     geometry: Geometry,
-    geometry_buffer: ?struct { base.Buffer, base.Transport.Ticket },
-    on_gpu: bool,
-
     draw_count: u32,
     vertex_count: u32,
     material_schema: u32,
     material_instance: u32,
     error_metric: f32,
 
-    pub fn initGeometryBuffer(self: *Lod, ctx: base.Ctx.Query(&.{ .device, .vma_allocator, .graphics_family, .transport_family, .transport })) !struct { base.Buffer, base.Transport.Ticket } {
-        const buf = try base.Buffer.init(.from(ctx), .graphics, "Geometry buffer", gpu_geometry_header_size + self.geometry.data.len, .{ .transfer_dst_bit = true, .storage_buffer_bit = true }, .gpu_only);
-
-        self.geometry.geo.indices_address = buf.address + gpu_geometry_header_size;
-
-        const dst_stage: base.vk.PipelineStageFlags2 = .{ .compute_shader_bit = true, .vertex_shader_bit = true, .fragment_shader_bit = true };
-        const dst_access: base.vk.AccessFlags2 = .{
-            .memory_read_bit = true,
-        };
-        const tick1 = try ctx.view.transport.uploadBuffer(false, std.mem.asBytes(&self.geometry.geo), null, null, buf.handle, 0, dst_stage, dst_access, true);
-        errdefer ctx.view.transport.unqueue(tick1, false);
-
-        const tick2 = try ctx.view.transport.uploadBuffer(false, self.geometry.data, null, null, buf.handle, gpu_geometry_header_size, dst_stage, dst_access, true);
-        errdefer ctx.view.transport.unqueue(tick2, false);
-
-        self.geometry_buffer = .{ buf, tick2 };
-
-        return .{ buf, tick2 };
+    pub inline fn getIndices(self: Lod) []const u32 {
+        return self.u32Data()[0..self.draw_count];
     }
 
-    /// Returns the total bytes written (GeometryMeta + data).
-    pub fn writeGeometry(self: *const Lod, w: *std.Io.Writer) !isize {
-        try w.writeStruct(GeometryMeta{
-            .vertex_size = @intCast(self.geometry.data.len),
-            .stride = self.geometry.stride,
-            .position_offset = self.geometry.position_offset,
-            .normal_offset = self.geometry.normal_offset,
-            .tangent_offset = self.geometry.tangent_offset,
-            .color0_offset = self.geometry.color0_offset,
-            .texcoord0_offset = self.geometry.texcoord0_offset,
-            .texcoord1_offset = self.geometry.texcoord1_offset,
-            .texcoord2_offset = self.geometry.texcoord2_offset,
-            .texcoord3_offset = self.geometry.texcoord3_offset,
-            .joints0_offset = self.geometry.joints0_offset,
-            .weights0_offset = self.geometry.weights0_offset,
-        }, .little);
-        try w.writeAll(self.geometry.data);
-
-        return @sizeOf(GeometryMeta) + @as(isize, @intCast(self.geometry.data.len));
+    pub inline fn getPos(self: Lod, index: u32) [3]f32 {
+        return @as(*const [3]f32, @ptrCast(self.u32Data().ptr + self.geometry.geo.position_offset + self.byStride(index))).*;
     }
 
-    pub fn deinitGeometryBuffer(self: *Lod, ctx: base.Ctx.Query(&.{ .destroy_queue, .transport })) void {
-        if (self.geometry_buffer) |*buf| {
-            ctx.view.transport.unqueue(buf.@"1", false);
-            buf.@"0".deinit(.from(ctx));
+    pub inline fn getJoints(self: Lod, index: u32) [4]u16 {
+        return @as(*const [4]u16, @ptrCast(self.u32Data().ptr + self.geometry.geo.joints0_offset + self.byStride(index))).*;
+    }
 
-            self.geometry_buffer = null;
-        }
+    pub inline fn getWeights(self: Lod, index: u32) [4]f32 {
+        return @as(*const [4]f32, @ptrCast(self.u32Data().ptr + self.geometry.geo.weights0_offset + self.byStride(index))).*;
+    }
+
+    inline fn u32Data(self: Lod) []const u32 {
+        return @ptrCast(@alignCast(self.geometry.data));
+    }
+
+    inline fn byStride(self: Lod, index: u32) u32 {
+        return self.geometry.stride() * index;
     }
 };
 
@@ -197,7 +166,11 @@ pub const Geometry = struct {
     pub const stride_mask: u32 = 0x7FFFFFFF;
 
     pub fn indexedTangents(self: Geometry) bool {
-        return (self.stride & indexed_tangents_bit) != 0;
+        return (self.geo.stride & indexed_tangents_bit) != 0;
+    }
+
+    pub fn stride(self: Geometry) u32 {
+        return self.geo.stride & stride_mask;
     }
 };
 
@@ -224,14 +197,6 @@ pub const GPUMeshDesc = struct {
     lod_offset: u32,
     lod_count: u32,
     aabb: [6]f32,
-
-    pub fn fromMesh(mesh: *const Mesh) GPUMeshDesc {
-        return .{
-            .lod_offset = if (mesh.gpu_meta) |gpu_meta| gpu_meta.lod_offset else 0,
-            .lod_count = @intCast(mesh.lods.len),
-            .aabb = mesh.aabb.toStableLayout(),
-        };
-    }
 };
 
 pub const GPULODEntry = struct {
@@ -242,17 +207,6 @@ pub const GPULODEntry = struct {
     material_instance: u32 = 0,
     error_metric: f32 = 0,
     _padding: u32 = 0,
-
-    pub fn fromLod(lod: *const Lod) GPULODEntry {
-        return .{
-            .buffer_address = if (lod.geometry_buffer) |buf| buf.@"0".address else 0,
-            .vertex_count = lod.vertex_count,
-            .draw_count = lod.draw_count,
-            .material_schema = lod.material_schema,
-            .material_instance = lod.material_instance,
-            .error_metric = lod.error_metric,
-        };
-    }
 };
 
 pub const Header = extern struct {
