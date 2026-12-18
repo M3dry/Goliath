@@ -38,6 +38,7 @@ pub const SkinnedWorldInstance = extern struct {
     mesh_desc_ix: u32,
     joint_offset: u32,
     volumes_offset: u32,
+    volume_count: u32,
     world_transform: [4][4]f32,
 };
 

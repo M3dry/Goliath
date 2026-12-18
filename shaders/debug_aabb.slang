@@ -6,6 +6,7 @@ static const uint EDGE_CORNERS[24] = {
 
 struct PushConstants {
     float4x4 vp;
+    float4x4 transform;
     float3 min;
     float3 max;
     float4 color;
@@ -24,7 +25,7 @@ float3 corner(uint index) {
 [shader("vertex")]
 float4 vertex(uint vert_id : SV_VertexID) : SV_Position {
     float3 position = corner(EDGE_CORNERS[vert_id]);
-    return mul(pc.vp, float4(position, 1.0));
+    return mul(pc.vp, mul(pc.transform, float4(position, 1.0)));
 }
 
 struct PSOutput {

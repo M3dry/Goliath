@@ -295,6 +295,7 @@ public struct SkinnedWorldInstance {
     public uint mesh_desc_ix;
     public uint joint_offset;
     public uint volumes_offset;
+    public uint volume_count;
     public float4x4 transform;
 }
 

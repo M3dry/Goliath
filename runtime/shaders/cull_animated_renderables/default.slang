@@ -54,6 +54,42 @@ bool frustum_test(float4x4 vp, float4x4 model, float3 bmin, float3 bmax) {
     return true;
 }
 
+bool get_pose_bounds(SkinnedWorldInstance inst, out float3 bounds_min, out float3 bounds_max) {
+    bool has_bounds = false;
+    bounds_min = float3(0.0, 0.0, 0.0);
+    bounds_max = float3(0.0, 0.0, 0.0);
+
+    for (uint joint_ix = 0; joint_ix < inst.volume_count; joint_ix++) {
+        AABB volume = pc.volumes[inst.volumes_offset + joint_ix];
+        if (any(volume.min > volume.max)) continue;
+
+        float3 corners[8] = {
+            float3(volume.min.x, volume.min.y, volume.min.z),
+            float3(volume.max.x, volume.min.y, volume.min.z),
+            float3(volume.min.x, volume.max.y, volume.min.z),
+            float3(volume.max.x, volume.max.y, volume.min.z),
+            float3(volume.min.x, volume.min.y, volume.max.z),
+            float3(volume.max.x, volume.min.y, volume.max.z),
+            float3(volume.min.x, volume.max.y, volume.max.z),
+            float3(volume.max.x, volume.max.y, volume.max.z)
+        };
+        uint joint_base = inst.joint_offset / uint(sizeof(float4x4));
+        float4x4 joint = pc.joints[joint_base + joint_ix];
+        for (uint corner_ix = 0; corner_ix < 8; corner_ix++) {
+            float3 point = mul(joint, float4(corners[corner_ix], 1.0)).xyz;
+            if (!has_bounds) {
+                bounds_min = point;
+                bounds_max = point;
+                has_bounds = true;
+            } else {
+                bounds_min = min(bounds_min, point);
+                bounds_max = max(bounds_max, point);
+            }
+        }
+    }
+    return has_bounds;
+}
+
 [shader("compute")]
 [numthreads(32, 1, 1)]
 void compute(uint3 tid : SV_DispatchThreadID) {
@@ -64,9 +100,15 @@ void compute(uint3 tid : SV_DispatchThreadID) {
 
     MeshDesc md = pc.mesh_descs[skinnedInstanceMeshDesc(inst)];
 
-    if (inst.volumes_offset != 0xFFFFFFFF && !frustum_test(pc.vp, inst.transform, md.aabb.min, md.aabb.max)) return;
+    float3 bounds_min = md.aabb.min;
+    float3 bounds_max = md.aabb.max;
+    bool has_pose_bounds = false;
+    if (inst.volume_count != 0) {
+        has_pose_bounds = get_pose_bounds(inst, bounds_min, bounds_max);
+    }
+    if (has_pose_bounds && !frustum_test(pc.vp, inst.transform, bounds_min, bounds_max)) return;
 
-    float3 center = mul(inst.transform, float4(0.5 * (md.aabb.min + md.aabb.max), 1.0)).xyz;
+    float3 center = mul(inst.transform, float4(0.5 * (bounds_min + bounds_max), 1.0)).xyz;
     float dist = length(center - pc.camera_pos);
     float ppf = 2.0 * tan(pc.fov_y * 0.5) / pc.screen_height;
 

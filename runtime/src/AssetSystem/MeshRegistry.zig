@@ -30,6 +30,7 @@ upload_generation: u64 = 0,
 stale: bool = false,
 meshes: std.MultiArrayList(struct {
     desc: Mesh.GPUMeshDesc = undefined,
+    ready_from: u64 = 0,
 }) = .empty,
 lods: std.MultiArrayList(struct {
     entries: Mesh.GPULODEntry,
@@ -116,6 +117,7 @@ pub fn acquire(self: *MeshRegistry, ctx: base.Ctx.Query(&.{.transport}), alloc: 
         .lod_count = @intCast(mblob.lods.len),
         .aabb = mblob.aabb,
     };
+    mesh_slice.items(.ready_from)[id] = self.upload_generation + 1;
 
     const lods_slice = self.lods.slice();
     const entries = lods_slice.items(.entries)[lod_offset..][0..mblob.lods.len];
@@ -290,6 +292,10 @@ pub inline fn getLodRange(self: *const MeshRegistry, mesh: u32) struct { u32, u3
 
 pub inline fn getLodAssets(self: *const MeshRegistry, lod: u32) std.EnumArray(PatchKind, Gid) {
     return self.lods.items(.patch_lookup)[lod];
+}
+
+pub inline fn getReadyFrom(self: *const MeshRegistry, mesh: u32) u64 {
+    return self.meshes.items(.ready_from)[mesh];
 }
 
 fn allocLodSlots(self: *MeshRegistry, alloc: Allocator, lod_count: u32) !u32 {

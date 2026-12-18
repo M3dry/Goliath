@@ -9,6 +9,7 @@ const DebugDraws = @This();
 
 const AABBPC = extern struct {
     vp: base.zmath.Mat,
+    transform: base.zmath.Mat,
     aabb: [6]f32,
     color: [4]f32,
 };
@@ -84,11 +85,12 @@ pub const RenderGraphDrawer = struct {
         };
     }
 
-    pub fn drawAABB(self: *RenderGraphDrawer, aabb: base.AABB, color: [4]f32, vp: base.zmath.Mat) !void {
+    pub fn drawAABB(self: *RenderGraphDrawer, aabb: base.AABB, color: [4]f32, transform: base.zmath.Mat, vp: base.zmath.Mat) !void {
         const pc = try self.alloc.create(AABBPC);
         errdefer self.alloc.destroy(pc);
 
         pc.vp = vp;
+        pc.transform = transform;
         pc.aabb = aabb.toStableLayout();
         pc.color = color;
 

@@ -473,7 +473,7 @@ pub fn main(init: std.process.Init) !void {
                 }, .{
                     .gid = helmet_gid,
                     .transform = zm.identity(),
-                    .skin = 0,
+                    .skin = 1,
                 } }),
                 .skeleton = .{
                     .gid = skeleton_gid,
@@ -581,8 +581,8 @@ pub fn main(init: std.process.Init) !void {
 
     try n1_scene.rebuildDirtyTransforms();
 
-    try n1_scene.collectIntoGPUBuffers(.from(&ctx), 0, &scene_gpu);
-    try n1_scene.collectIntoGPUBuffers(.from(&ctx), 1, &scene_gpu);
+    try n1_scene.collectIntoGPUBuffers(.from(&ctx), 0, &asset_system, &scene_gpu);
+    try n1_scene.collectIntoGPUBuffers(.from(&ctx), 1, &asset_system, &scene_gpu);
 
     const pbr_schema_id = asset_system.denseIndex(pbr_schema_gid);
 
@@ -787,7 +787,7 @@ pub fn main(init: std.process.Init) !void {
             try n1_scene.rebuildDirtyTransforms();
 
             try runtime.animator.animate(n1_scene.prepareForAnimation());
-            try n1_scene.collectIntoGPUBuffers(.from(&ctx), ctx.current_frame, &scene_gpu);
+            try n1_scene.collectIntoGPUBuffers(.from(&ctx), ctx.current_frame, &asset_system, &scene_gpu);
 
             var rg = base.RenderGraph.init(gpa);
             defer rg.deinit();
@@ -1203,23 +1203,27 @@ pub fn main(init: std.process.Init) !void {
                         .model_mesh => |m| m.dense,
                         else => null,
                     }) |dense| {
-                        const aabb = base.AABB.initFromStable(meshes[dense].aabb).transform(transform);
-                        try debug_draws_rg_drawer.drawAABB(aabb, .{ 0, 0, 1.0, 1.0 }, cam.view_projection);
+                        const aabb = base.AABB.initFromStable(meshes[dense].aabb);
+                        try debug_draws_rg_drawer.drawAABB(aabb, .{ 0, 0, 1.0, 1.0 }, transform, cam.view_projection);
                     }
 
                     switch (node.payload) {
                         .model_anchor => |ma| {
                             const vol_locs = asset_system.model_reg.getSkeleton(ma.model_dense).?.volumes;
+
+                            var joint_start = n1_scene.animated_instances.instances.get(ma.animation.?.slot).joint_range.start;
+
                             for (vol_locs) |vol_loc| {
-                                for (asset_system.model_reg.getVolumes(vol_loc)) |aabb_stable| {
+                                for (asset_system.model_reg.getVolumes(vol_loc), 0..) |aabb_stable, j_ix| {
                                     const aabb = base.AABB.initFromStable(aabb_stable);
                                     if (std.meta.eql(aabb, .{
                                         .min = .{ std.math.inf(f32), std.math.inf(f32), std.math.inf(f32) },
                                         .max = .{ -std.math.inf(f32), -std.math.inf(f32), -std.math.inf(f32) },
                                     })) continue;
 
-                                    try debug_draws_rg_drawer.drawAABB(aabb.transform(transform), .{ 0, 1.0, 0, 1.0 }, cam.view_projection);
+                                    try debug_draws_rg_drawer.drawAABB(aabb, .{ 0, 1.0, 0, 1.0 }, zm.mul(n1_scene.animated_instances.joints.items[joint_start + j_ix], transform), cam.view_projection);
                                 }
+                                joint_start += vol_loc.range.end - vol_loc.range.start;
                             }
                         },
                         else => {},

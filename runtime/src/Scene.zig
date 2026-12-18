@@ -222,6 +222,12 @@ const DrawableMeshes = struct {
         sparse: u32,
     };
 
+    const NotReady = struct {
+        id: Id,
+        volume_gen: u64,
+        mesh_desc_gen: u64,
+    };
+
     const Kind = enum { static, skinned };
     const SparseEntry = struct {
         dense: u32,
@@ -241,9 +247,12 @@ const DrawableMeshes = struct {
     // Each live Id points to an entry in one of the two dense draw lists.
     sparse: std.ArrayList(SparseEntry) = .empty,
 
-    pub fn addStatic(self: *DrawableMeshes, alloc: Allocator, mesh_dense: u32, world_transform: Mat) !Id {
+    notReady: std.ArrayList(NotReady) = .empty,
+
+    pub fn addStatic(self: *DrawableMeshes, alloc: Allocator, mesh_dense: u32, world_transform: Mat, mesh_desc_gen: u64) !Id {
         const reusable = self.findInvalidSparse();
         try self.static_drawlist.ensureUnusedCapacity(alloc, 1);
+        if (mesh_desc_gen != 0) try self.notReady.ensureUnusedCapacity(alloc, 1);
         if (reusable == null) try self.sparse.ensureUnusedCapacity(alloc, 1);
 
         const dense: u32 = @intCast(self.static_drawlist.len);
@@ -251,10 +260,15 @@ const DrawableMeshes = struct {
 
         self.static_drawlist.appendAssumeCapacity(.{
             .draw = .{
-                .mesh_desc_ix = (mesh_dense << 1) | 1,
+                .mesh_desc_ix = mesh_dense << 1,
                 .world_transform = @bitCast(world_transform),
             },
             .sparse_id = sparse_id,
+        });
+        if (mesh_desc_gen != 0) self.notReady.appendAssumeCapacity(.{
+            .id = .{ .sparse = sparse_id },
+            .volume_gen = 0,
+            .mesh_desc_gen = mesh_desc_gen,
         });
 
         if (reusable != null) {
@@ -266,22 +280,31 @@ const DrawableMeshes = struct {
         return .{ .sparse = sparse_id };
     }
 
-    pub fn addSkinned(self: *DrawableMeshes, alloc: Allocator, mesh_dense: u32, joint_offset: u32, volumes_offset: u32, world_transform: Mat) !Id {
+    pub fn addSkinned(self: *DrawableMeshes, alloc: Allocator, mesh_dense: u32, joint_offset: u32, volumes_offset: u32, volume_count: u32, world_transform: Mat, mesh_desc_gen: u64, volume_gen: u64) !Id {
         const reusable = self.findInvalidSparse();
         try self.skinned_drawlist.ensureUnusedCapacity(alloc, 1);
+        if (mesh_desc_gen != 0 or volume_gen != 0) try self.notReady.ensureUnusedCapacity(alloc, 1);
         if (reusable == null) try self.sparse.ensureUnusedCapacity(alloc, 1);
 
         const dense: u32 = @intCast(self.skinned_drawlist.len);
         const sparse_id: u32 = reusable orelse @intCast(self.sparse.items.len);
         self.skinned_drawlist.appendAssumeCapacity(.{
             .draw = .{
-                .mesh_desc_ix = (mesh_dense << 1) | 1, // TODO: set readiness bit to 0 by default, and push drawable to a "finalize" queue so we can make it ready only after the upload gens are set (both volume and mesh desc), same for addStatic
+                .mesh_desc_ix = mesh_dense << 1,
                 .joint_offset = joint_offset,
                 .volumes_offset = volumes_offset,
+                .volume_count = volume_count,
                 .world_transform = @bitCast(world_transform),
             },
             .sparse_id = sparse_id,
         });
+        if (mesh_desc_gen != 0 or volume_gen != 0) {
+            self.notReady.appendAssumeCapacity(.{
+                .id = .{ .sparse = sparse_id },
+                .volume_gen = volume_gen,
+                .mesh_desc_gen = mesh_desc_gen,
+            });
+        }
 
         if (reusable != null) {
             self.sparse.items[sparse_id] = .{ .dense = dense, .kind = .skinned };
@@ -348,8 +371,36 @@ const DrawableMeshes = struct {
         self.static_drawlist.deinit(alloc);
         self.skinned_drawlist.deinit(alloc);
         self.sparse.deinit(alloc);
+        self.notReady.deinit(alloc);
 
         self.* = .{};
+    }
+
+    pub fn tickNotReady(self: *DrawableMeshes, as: *const AssetSystem) void {
+        var i: u64 = 0;
+
+        const mesh_desc_gen = as.mesh_reg.upload_generation;
+        const volumes_gen = as.model_reg.volumes_upload_gen;
+
+        while (i < self.notReady.items.len) {
+            const nr = self.notReady.items[i];
+            if (nr.mesh_desc_gen <= mesh_desc_gen and nr.volume_gen <= volumes_gen) {
+                const entry = self.sparse.items[nr.id.sparse];
+                switch (entry.kind) {
+                    .static => {
+                        self.static_drawlist.items(.draw)[entry.dense].mesh_desc_ix |= 1;
+                    },
+                    .skinned => {
+                        self.skinned_drawlist.items(.draw)[entry.dense].mesh_desc_ix |= 1;
+                    },
+                }
+
+                std.mem.swap(NotReady, &self.notReady.items[i], &self.notReady.items[self.notReady.items.len - 1]);
+                _ = self.notReady.pop();
+            } else {
+                i += 1;
+            }
+        }
     }
 };
 
@@ -947,8 +998,9 @@ pub fn prepareForAnimation(self: *Scene) AnimatorParams {
     };
 }
 
-pub fn collectIntoGPUBuffers(self: *Scene, ctx: base.Ctx.Query(&.{ .transport, .destroy_queue, .device, .vma_allocator, .graphics_family, .transport_family }), current_frame: u32, gpu_buffers: *GPUBuffers) !void {
-    // could dirty track, but then need to do for each frame in flight
+pub fn collectIntoGPUBuffers(self: *Scene, ctx: base.Ctx.Query(&.{ .transport, .destroy_queue, .device, .vma_allocator, .graphics_family, .transport_family }), current_frame: u32, as: *const AssetSystem, gpu_buffers: *GPUBuffers) !void {
+    self.drawable_meshes.tickNotReady(as);
+
     try gpu_buffers.updateJoints(.from(ctx), current_frame, self.animated_instances.joints.items);
 
     try gpu_buffers.updateStaticDrawlist(.from(ctx), current_frame, self.drawable_meshes.static_drawlist.items(.draw));
@@ -1043,7 +1095,7 @@ pub fn addTemplateScene(self: *Scene, target_node: Exposed.Id, ts: *TemplateScen
                     },
                     .mesh => |gid| {
                         const dense = as.denseIndex(gid);
-                        const drawable_id = try self.drawable_meshes.addStatic(alloc, dense, base.zmath.identity());
+                        const drawable_id = try self.drawable_meshes.addStatic(alloc, dense, base.zmath.identity(), as.mesh_reg.getReadyFrom(dense));
                         errdefer self.drawable_meshes.remove(drawable_id);
 
                         node_items[runtime_index] = .{
@@ -1131,13 +1183,14 @@ pub fn addTemplateScene(self: *Scene, target_node: Exposed.Id, ts: *TemplateScen
 
                             const drawable_id: DrawableMeshes.Id = if (pose) |_| blk: {
                                 const volume_loc = skeleton.?.volumes[skin];
-                                const volume_offset = if (volume_loc.isNone()) std.math.maxInt(u32) else volume_loc.range.start;
+                                const volume_offset = volume_loc.range.start;
+                                const volume_count: u32 = if (volume_loc.isNone()) 0 else volume_loc.range.end - volume_loc.range.start;
 
                                 var joint_offset = base_joint_offset;
                                 for (0..skin) |s| joint_offset += @intCast(skeleton.?.skins[s].inverse_bind_matrices.len);
 
-                                break :blk try self.drawable_meshes.addSkinned(alloc, mesh_dense, joint_offset, volume_offset, base.zmath.identity());
-                            } else try self.drawable_meshes.addStatic(alloc, mesh_dense, base.zmath.identity());
+                                break :blk try self.drawable_meshes.addSkinned(alloc, mesh_dense, joint_offset * @sizeOf(Mat), volume_offset, volume_count, base.zmath.identity(), as.mesh_reg.getReadyFrom(mesh_dense), volume_loc.ready_from);
+                            } else try self.drawable_meshes.addStatic(alloc, mesh_dense, base.zmath.identity(), as.mesh_reg.getReadyFrom(mesh_dense));
 
                             const child_index: u32 = @intCast(insert_at + cursor);
                             node_items[child_index] = .{
